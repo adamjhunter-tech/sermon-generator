@@ -194,7 +194,7 @@ jobs:
           git config user.name "sermon-bot"
           git config user.email "bot@example.com"
           git stash && git pull --rebase origin main && git stash pop
-          git add data/ js/data.js progress.json
+          git add data/ js/data.js progress.json lesson/
           if git diff --staged --quiet; then
             echo "No changes to commit"
           else

@@ -3,7 +3,8 @@
 generate_sermons.py
 
 Polls the OBPC Lessons and Sermons RSS feeds, detects new episodes, and generates
-JSON files matching the sermon-library schema.
+JSON files matching the sermon-library schema. Each new JSON file also gets a
+lesson/<id>.html page in the sermon-library format, unless that page already exists.
 
 Usage:
   # Process any new episodes (requires GROQ_API_KEY for transcription)
@@ -18,6 +19,7 @@ Usage:
 Environment variables:
   GROQ_API_KEY   - Required for transcription (https://console.groq.com)
   DATA_DIR       - Path to sermon-library/data/ (default: ./data)
+  LESSON_DIR     - Path to sermon-library/lesson/ (default: sibling of DATA_DIR)
   RSS_URL        - Override RSS feed URL
 """
 
@@ -408,6 +410,284 @@ def build_lesson(ep: dict, analysis: dict, transcript: str) -> dict:
     return lesson
 
 
+def _html_escape(value) -> str:
+    """Escape text for the lesson page shell. Apostrophes use &#39; like the existing pages."""
+    text = "" if value is None else str(value)
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&#39;")
+    )
+
+
+def lesson_dir_for(data_dir: Path) -> Path:
+    override = os.environ.get("LESSON_DIR")
+    if override:
+        return Path(override)
+    return data_dir.parent / "lesson"
+
+
+def lesson_page_path(data_dir: Path, lesson_id: str) -> Path:
+    return lesson_dir_for(data_dir) / f"{lesson_id}.html"
+
+
+def _is_series_part(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _series_sort_key(rec: dict):
+    """Numbered parts first, then newest real date, then id.
+
+    Lesson pages link to the previous and next record in this order.
+    """
+    part = rec.get("series_part")
+    if _is_series_part(part):
+        part_key = (0, part)
+    else:
+        part_key = (1, 0)
+    date = rec.get("date")
+    if isinstance(date, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        year, month, day = (int(piece) for piece in date.split("-"))
+        date_key = (0, -year, -month, -day)
+    else:
+        date_key = (1, 0, 0, 0)
+    return (part_key, date_key, rec.get("id") or "")
+
+
+def _load_records(data_dir: Path) -> list[dict]:
+    if not data_dir.exists():
+        return []
+    records = []
+    for path in data_dir.glob("*.json"):
+        try:
+            data = json.loads(path.read_text())
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            records.append(data)
+    return records
+
+
+def _series_members(lesson: dict, records: list[dict]) -> list[dict]:
+    series = lesson.get("series")
+    if not isinstance(series, str) or not series.strip():
+        return []
+    group = [rec for rec in records if rec.get("series") == series]
+    lesson_id = lesson.get("id")
+    if lesson_id and not any(rec.get("id") == lesson_id for rec in group):
+        group.append(lesson)
+    group.sort(key=_series_sort_key)
+    return group
+
+
+def _series_banner(lesson: dict, records: list[dict]) -> str | None:
+    group = _series_members(lesson, records)
+    if not group:
+        return None
+    lesson_id = lesson.get("id")
+    index = next((i for i, rec in enumerate(group) if rec.get("id") == lesson_id), None)
+    prev_rec = group[index - 1] if index else None
+    next_rec = (
+        group[index + 1]
+        if index is not None and index + 1 < len(group)
+        else None
+    )
+    part = lesson.get("series_part")
+    part_html = ""
+    if _is_series_part(part):
+        part_html = f" &middot; Part {part} of {len(group)}"
+    links = []
+    if prev_rec and prev_rec.get("id"):
+        links.append(
+            f'<a href="{_html_escape(prev_rec["id"])}.html">'
+            f'&#8592; {_html_escape(prev_rec.get("title") or "")}</a>'
+        )
+    if next_rec and next_rec.get("id"):
+        links.append(
+            f'<a href="{_html_escape(next_rec["id"])}.html">'
+            f'{_html_escape(next_rec.get("title") or "")} &#8594;</a>'
+        )
+    nav = f'<div class="series-nav">{"".join(links)}</div>' if links else ""
+    return (
+        f'<div class="series-banner"><span>Series: <strong>{_html_escape(lesson.get("series"))}</strong>'
+        f"{part_html}</span>{nav}</div>"
+    )
+
+
+def _tag_html(tags) -> str:
+    spans = []
+    for tag in tags or []:
+        if isinstance(tag, dict):
+            label = tag.get("tag") or ""
+            source = tag.get("source")
+        else:
+            label = "" if tag is None else str(tag)
+            source = None
+        if source == "index":
+            cls = "tag index-tag"
+            title = "From index"
+        else:
+            cls = "tag"
+            title = "AI-detected"
+        spans.append(f'<span class="{cls}" title="{title}">{_html_escape(label)}</span>')
+    inner = "" if not spans else spans[0] + "".join("\n" + span for span in spans[1:])
+    return f'<div class="tag-list" style="margin-top:.5rem">{inner}</div>'
+
+
+def _list_count(value) -> int:
+    return len(value) if isinstance(value, list) else 0
+
+
+def render_lesson_page(lesson: dict, records: list[dict] | None = None) -> str:
+    """Static lesson shell plus the record embedded as window.LESSON_DATA.
+
+    Outline, transcript, and sidebar bodies stay empty; js/app.js fills them
+    from LESSON_DATA. Visible text is the record's own fields.
+    """
+    records = list(records or [])
+    title = lesson.get("title") or ""
+    speaker = lesson.get("speaker") or ""
+    date = lesson.get("date")
+    session = lesson.get("session")
+    banner = _series_banner(lesson, records)
+    outline_n = _list_count(lesson.get("outline"))
+    outline_unit = "point" if outline_n == 1 else "points"
+    ref_n = _list_count(lesson.get("scripture_references"))
+    payload = json.dumps(lesson, ensure_ascii=False)
+
+    lines = [
+        "<!DOCTYPE html>",
+        '<html lang="en">',
+        "<head>",
+        '  <meta charset="UTF-8">',
+        '  <meta name="viewport" content="width=device-width, initial-scale=1.0">',
+        f"  <title>{_html_escape(title)} — Sermon &amp; Study Library</title>",
+        '  <link rel="stylesheet" href="../css/style.css">',
+        "</head>",
+        '<body data-page="lesson">',
+        "",
+        '<header class="site-header">',
+        '  <a href="../index.html">&#128218; Sermon &amp; Study Library</a>',
+        '  <nav class="header-nav">',
+        '    <a href="../series.html">Series</a>',
+        '    <a href="../topics.html">Topics</a>',
+        '    <a href="../scripture.html">Scripture</a>',
+        "  </nav>",
+        "</header>",
+        "",
+        '<div class="container">',
+        '  <div style="display:flex;align-items:center;gap:.75rem;margin-bottom:1.5rem">',
+        '    <a href="../index.html" class="back-btn">&#8592; Back to Search</a>',
+        '    <button class="print-btn" id="print-btn">&#128438; Print</button>',
+        "  </div>",
+        "",
+        f"  {banner}" if banner else "  ",
+        "",
+        '  <header class="lesson-header">',
+        f'    <h1 class="lesson-title">{_html_escape(title)}</h1>',
+        '    <div class="lesson-meta">',
+        f"      <span>&#128100; {_html_escape(speaker)}</span>",
+        f"      <span>&#128197; {_html_escape(date)}</span>" if date else "      <span>&#128197; </span>",
+    ]
+    if session:
+        if session == "AM":
+            icon = "&#9728;"
+        elif session == "PM":
+            icon = "&#127769;"
+        else:
+            icon = "&#128197;"
+        lines.append(f"      <span>{icon} {_html_escape(session)}</span>")
+    else:
+        lines.append("      ")
+    lines.extend([
+        "      ",
+        "    </div>",
+        "    " + _tag_html(lesson.get("tags")),
+        "    ",
+    ])
+    soundcloud = lesson.get("soundcloud_url")
+    if soundcloud:
+        lines.append(
+            f'    <a href="{_html_escape(soundcloud)}" target="_blank" rel="noopener" '
+            'class="soundcloud-btn">&#9654; Listen on SoundCloud</a>'
+        )
+    lines.extend([
+        "  </header>",
+        "",
+        '  <div class="lesson-layout">',
+        "    <main>",
+        '      <div id="top-outline"></div>',
+        '      <div class="transcript" id="transcript-body"></div>',
+        "    </main>",
+        '    <aside class="lesson-sidebar">',
+        '      <div class="sidebar-panel">',
+        "        <details open>",
+        f'          <summary>Outline <span style="font-weight:400;font-size:.8rem">({outline_n} {outline_unit})</span></summary>',
+        '          <div class="sidebar-panel-body" id="outline-body"></div>',
+        "        </details>",
+        "      </div>",
+        '      <div class="sidebar-panel">',
+        "        <details open>",
+        f'          <summary>Scripture References <span style="font-weight:400;font-size:.8rem">({ref_n})</span></summary>',
+        '          <div class="sidebar-panel-body" id="refs-body"></div>',
+        "        </details>",
+        "      </div>",
+        '      <div class="sidebar-panel">',
+        "        <details>",
+        "          <summary>Topics</summary>",
+        '          <div class="sidebar-panel-body" id="tags-body"></div>',
+        "        </details>",
+        "      </div>",
+        "    </aside>",
+        "  </div>",
+        "</div>",
+        "",
+        "<script>",
+        "// Lesson data embedded at build time",
+        f"window.LESSON_DATA = {payload};",
+        "</script>",
+        '<script src="../js/app.js"></script>',
+        "</body>",
+        "</html>",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def write_lesson_page(lesson: dict, data_dir: Path) -> Path | None:
+    """Write lesson/<id>.html for a record. Leave an existing page untouched."""
+    lesson_id = lesson.get("id")
+    if not isinstance(lesson_id, str) or not lesson_id.strip():
+        raise RuntimeError("lesson is missing an id; no lesson page written")
+    out = lesson_page_path(data_dir, lesson_id)
+    if out.exists():
+        print(f"  lesson page exists, left unchanged: {out}")
+        return None
+    html = render_lesson_page(lesson, _load_records(data_dir))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(html)
+    print(f"  wrote {out}")
+    return out
+
+
+def write_lesson_pages(paths: list[Path], data_dir: Path) -> list[tuple[str, BaseException]]:
+    """Write pages for JSON files created in this run. Does not replace existing HTML."""
+    failures: list[tuple[str, BaseException]] = []
+    for path in paths:
+        label = path.name
+        try:
+            lesson = json.loads(path.read_text())
+            if not isinstance(lesson, dict):
+                raise RuntimeError("lesson JSON is not an object")
+            label = lesson.get("id") or label
+            write_lesson_page(lesson, data_dir)
+        except Exception as exc:
+            print(f"  ERROR writing lesson page for {label}: {exc}", file=sys.stderr)
+            failures.append((str(label), exc))
+    return failures
+
+
 def process_episode(ep: dict, data_dir: Path, dry_run: bool = False) -> Path | None:
     date = parse_date(ep["pubDate"])
     clean_title = re.sub(r"\s*\([^)]*\)\s*$", "", ep["title"]).strip()
@@ -421,6 +701,11 @@ def process_episode(ep: dict, data_dir: Path, dry_run: bool = False) -> Path | N
 
     if dry_run:
         print(f"  [dry-run] would write {out_path}")
+        page = lesson_page_path(data_dir, lesson_id)
+        if page.exists():
+            print(f"  [dry-run] lesson page exists, would leave {page}")
+        else:
+            print(f"  [dry-run] would write {page}")
         return out_path
 
     # 1. Transcribe
@@ -505,14 +790,28 @@ def main():
             print(f"  ERROR: {e}", file=sys.stderr)
             failed.append((ep.get("title") or "untitled episode", e))
 
+    # Pages are written after every new JSON file exists, so a batch of new
+    # episodes in one series can link to each other. Existing HTML is not replaced.
+    page_failures: list[tuple[str, BaseException]] = []
+    if created and not args.dry_run:
+        page_failures = write_lesson_pages(created, DATA_DIR)
+
     print(f"Done. Created/updated {len(created)} file(s).")
-    if failed:
-        print(
-            f"ERROR SUMMARY: {len(failed)} episode(s) failed and were not written:",
-            flush=True,
-        )
-        for title, err in failed:
-            print(f"  - {title}: {err}", flush=True)
+    if failed or page_failures:
+        if failed:
+            print(
+                f"ERROR SUMMARY: {len(failed)} episode(s) failed and were not written:",
+                flush=True,
+            )
+            for title, err in failed:
+                print(f"  - {title}: {err}", flush=True)
+        if page_failures:
+            print(
+                f"ERROR SUMMARY: {len(page_failures)} lesson page(s) failed and were not written:",
+                flush=True,
+            )
+            for label, err in page_failures:
+                print(f"  - {label}: {err}", flush=True)
         # Non-zero so the workflow can fail after it commits the episodes that did succeed.
         sys.exit(1)
 
