@@ -47,6 +47,8 @@ class SeriesAliasTests(unittest.TestCase):
                 "The Book of Job",
                 "Jesus Christ—The Final Revelation",
                 "2020 Ron Tabor Lecture Series",
+                "Runtabers Lecture Series",
+                "Runtabers Lecture Series on Historic Pre-Millennialism",
             ],
         )
         self.assertEqual(canonical_series("Second Corinthians"), "2 Corinthians")
@@ -60,6 +62,18 @@ class SeriesAliasTests(unittest.TestCase):
         self.assertEqual(
             canonical_series("2020 Ron Taber Lecture Series"),
             "2020 Ron Taber Lecture Series",
+        )
+        self.assertEqual(
+            canonical_series("Runtabers Lecture Series"),
+            "Ron Taber Lecture Series on Historic Pre-Millennialism",
+        )
+        self.assertEqual(
+            canonical_series("Runtabers Lecture Series on Historic Pre-Millennialism"),
+            "Ron Taber Lecture Series on Historic Pre-Millennialism",
+        )
+        self.assertEqual(
+            canonical_series("Ron Taber Lecture Series on Historic Pre-Millennialism"),
+            "Ron Taber Lecture Series on Historic Pre-Millennialism",
         )
 
     def test_punctuation_variants_match_and_other_names_do_not(self):
