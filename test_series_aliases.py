@@ -46,12 +46,21 @@ class SeriesAliasTests(unittest.TestCase):
                 "An Ominous Beginning",
                 "The Book of Job",
                 "Jesus Christ—The Final Revelation",
+                "2020 Ron Tabor Lecture Series",
             ],
         )
         self.assertEqual(canonical_series("Second Corinthians"), "2 Corinthians")
         self.assertEqual(canonical_series("Covenant Theology"), "A Journey into Covenant Theology")
         self.assertEqual(canonical_series("Anxiety"), "Anxiety and the Character of God")
         self.assertEqual(canonical_series("Reformation Series: Medieval Thinkers"), "Reformation Series")
+        self.assertEqual(
+            canonical_series("2020 Ron Tabor Lecture Series"),
+            "2020 Ron Taber Lecture Series",
+        )
+        self.assertEqual(
+            canonical_series("2020 Ron Taber Lecture Series"),
+            "2020 Ron Taber Lecture Series",
+        )
 
     def test_punctuation_variants_match_and_other_names_do_not(self):
         straight_john = "John's Testimony of Jesus"
