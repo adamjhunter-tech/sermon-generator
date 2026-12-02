@@ -8,13 +8,14 @@ Generates JSON files for the [sermon-library](https://github.com/adamjhunter-tec
 2. Skips episodes that already have a matching JSON file in `data/`.
 3. Downloads the MP3 and transcribes it with Groq Whisper.
 4. Calls a Groq LLM to extract title, speaker, series, tags, scripture references, outline, and summary.
-5. Writes a JSON file that matches the existing site schema.
+5. Formats the transcript with Claude Haiku. The model returns edit positions only, and Python applies them to the original words.
+6. Writes a JSON file and a `lesson/<id>.html` page that match the existing site schema.
 
 ## Requirements
 
 - Python 3.9+
 - `GROQ_API_KEY` environment variable (free tier at https://console.groq.com)
-
+- `ANTHROPIC_API_KEY` for transcript formatting (https://console.anthropic.com). Optional for the weekly run: if it is missing, that job logs a warning and still saves the sermon with the raw transcript.
 
 ## Rate limits
 
@@ -40,44 +41,46 @@ python generate_sermons.py --force "Thomas Aquinas"
 DATA_DIR=/path/to/sermon-library/data python generate_sermons.py
 ```
 
-## GitHub Actions
+## Transcript formatting
 
-Add `.github/workflows/generate-sermons.yml` to the sermon-library repo:
+Formatting runs after the Groq outline exists and before the JSON file and lesson page are written.
 
-```yaml
-name: Generate new sermons
-on:
-  schedule:
-    - cron: "0 14 * * 1"   # Monday 14:00 UTC
-  workflow_dispatch:
+The model is Claude Haiku (`claude-haiku-5-5` unless `ANTHROPIC_MODEL` is set). It does not rewrite the sermon. It returns the verbatim words where the sermon proper begins, where paragraphs break, and which existing outline item starts where. Python inserts blank lines and `##` headers (the header text is the outline title, unchanged) and checks that the retained words still match the original from the cut point. A failed check leaves that record unchanged.
 
-jobs:
-  generate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Run generator
-        env:
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          DATA_DIR: data
-        run: python generate_sermons.py --limit 4
-      - name: Commit and push
-        run: |
-          git config user.name "sermon-bot"
-          git config user.email "bot@example.com"
-          git add data/
-          git diff --staged --quiet || git commit -m "Add new sermon transcripts"
-          git push
+The opening liturgy, the oral scripture reading, and the short opening prayer are the only text that can be removed, and only from the start. If that opening is not clear, nothing is cut. Records that already have `##` headers keep those headers and paragraphs; only a leading reading or prayer section can be removed.
+
+`transcript_raw` keeps the untouched original. `transcript` becomes the markdown. `formatted` is set to `<model>/1` so a later run skips the record. Clearing `formatted` queues it again, and the formatter starts from `transcript_raw` when that field is present.
+
+Formatting the whole library is about 3 million Haiku tokens. The backfill default of 10 records spreads that out. Haiku 5.5's short-prompt rates are $0.10 per million input tokens and $0.50 per million output tokens.
+
+The call is plain HTTPS to the Anthropic Messages API, with retries and backoff on HTTP 429 and overload (529). No extra Python package is required. `ANTHROPIC_EFFORT` defaults to `low`.
+
+## Backfill
+
+The weekly workflow only formats sermons it creates. Existing lessons are formatted by **Backfill transcript formatting** (`.github/workflows/backfill-transcripts.yml`).
+
+It has no schedule. In GitHub: Actions → Backfill transcript formatting → Run workflow. The `limit` input defaults to 10 and is how many not-yet-formatted records to process, newest `date` first. A missing date, a blank date, and `Unknown` go last.
+
+The workflow checks out `adamjhunter-tech/sermon-library` with `SERMON_LIBRARY_TOKEN`, the same way the weekly job does. It rewrites `data/<id>.json` for that batch, regenerates those `lesson/<id>.html` pages, rebuilds `js/data.js` (transcripts stay out of the catalog), and pushes a `format-transcripts-<run id>` branch. It then opens a pull request against `main` on sermon-library for review. It does not commit to `main`.
+
+It uses the concurrency group `sermon-library`, shared with the weekly generator, so the two jobs cannot run at the same time.
+
+`SERMON_LIBRARY_TOKEN` already needs contents write on sermon-library, because the weekly job pushes with it. Opening the review pull request also needs pull-request write on that repository. If the token cannot open a pull request, the branch is still pushed and the log prints the compare URL.
+
+Local dry run, with no API calls:
+
+```bash
+DATA_DIR=/path/to/sermon-library/data python backfill_transcripts.py --dry-run --limit 10
 ```
 
-Store `GROQ_API_KEY` as a repository secret.
+## GitHub Actions
+
+The weekly job is `.github/workflows/generate.yml` in this repository. It checks out sermon-library, runs `generate_sermons.py`, and pushes new lessons to sermon-library `main`. Store `GROQ_API_KEY` and `ANTHROPIC_API_KEY` as secrets on this repository. The Monday schedule and the workflow's default limit of 4 are unchanged.
 
 ## Notes
 
 - Audio is downloaded only temporarily and is not stored.
-- The script is intentionally dependency-free (stdlib only).
-- If the LLM call fails, a minimal stub is still written so the episode is not lost.
+- Transcription and metadata use the `groq` package. Transcript formatting uses the standard-library HTTP client.
+- If the Groq metadata call fails, a minimal stub is still written so the episode is not lost.
+- If transcript formatting fails, the episode is still written and the raw transcript is left in `transcript`.
 - Topic lists should be reviewed occasionally; the prompt asks for concise tags, but periodic cleanup may still be useful.
