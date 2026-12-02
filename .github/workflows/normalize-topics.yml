@@ -14,8 +14,8 @@ on:
         default: false
         type: boolean
 
-# Shared with generate.yml, backfill-transcripts.yml, import-archive.yml, and
-# normalize-series.yml so only one job writes the library.
+# Shared with generate.yml, backfill-transcripts.yml, import-archive.yml,
+# normalize-series.yml, and normalize-speakers.yml so only one job writes the library.
 concurrency:
   group: sermon-library
   cancel-in-progress: false

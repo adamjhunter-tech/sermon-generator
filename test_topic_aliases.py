@@ -26,9 +26,9 @@ from normalize_topics import book_dropdown_values, run, topic_dropdown_labels
 class TopicAliasTests(unittest.TestCase):
     def test_map_covers_the_approved_rows_and_leaves_uncertain_ones(self):
         aliases = load_topic_aliases()
-        self.assertEqual(len(aliases.entries), 447)
+        self.assertEqual(len(aliases.entries), 497)
         drops = [old for old, new in aliases.entries if new is None]
-        self.assertEqual(len(drops), 41)
+        self.assertEqual(len(drops), 52)
         self.assertIn("Philippians", drops)
         self.assertIn("Psalm 23", canonical_topic("Psalm 23") or "")
         self.assertIsNone(canonical_topic("Philippians"))
@@ -45,15 +45,11 @@ class TopicAliasTests(unittest.TestCase):
         self.assertEqual(canonical_topic("God's Word"), "Word of God")
         self.assertEqual(canonical_topic("government"), "Government")
         self.assertEqual(canonical_topic("Church as Body"), "Church As Body")
-        # Uncertain proposals stay where the high-confidence row left them.
-        self.assertEqual(canonical_topic("Sovereignty"), "Sovereignty")
+        # Decisions that stay put, including ones that used to be open.
         self.assertEqual(canonical_topic("Government"), "Government")
         self.assertEqual(canonical_topic("Salvation"), "Salvation")
-        self.assertEqual(canonical_topic("Divine Love"), "Divine Love")
         self.assertEqual(canonical_topic("Love of God"), "Love of God")
         self.assertEqual(canonical_topic("Lord's Prayer"), "Lord's Prayer")
-        self.assertEqual(canonical_topic("Gospel of John"), "Gospel of John")
-        self.assertEqual(canonical_topic("Hebrews Exegesis"), "Hebrews Exegesis")
         self.assertEqual(canonical_topic("Psalmody"), "Psalmody")
         self.assertEqual(canonical_topic("John the Baptist"), "John the Baptist")
         self.assertEqual(canonical_topic("Westminster Standards"), "Westminster Standards")
@@ -74,7 +70,7 @@ class TopicAliasTests(unittest.TestCase):
         self.assertEqual(tags, [
             {"tag": "Grace", "source": "index"},
             {"tag": "Sanctification", "source": "detected"},
-            {"tag": "Sovereignty", "source": "detected"},
+            {"tag": "Sovereignty of God", "source": "detected"},
         ])
         both = canonical_tags([
             {"tag": "love", "source": "detected"},
@@ -206,7 +202,7 @@ class BuildLessonTests(unittest.TestCase):
         self.assertEqual(lesson["series"], "2 Corinthians")
         self.assertEqual(lesson["tags"], [
             {"tag": "Grace", "source": "detected"},
-            {"tag": "Sovereignty", "source": "detected"},
+            {"tag": "Sovereignty of God", "source": "detected"},
         ])
         self.assertEqual(lesson["scripture_references"][0]["reference"], "1 Corinthians 15:12-28")
         self.assertEqual(lesson["scripture_references"][1]["reference"], "Psalm 23")
@@ -288,7 +284,6 @@ class NormalizeTopicTests(unittest.TestCase):
             self.assertEqual(rewritten["transcript"], changed["transcript"])
             self.assertEqual(rewritten["tags"], [
                 {"tag": "Grace", "source": "index"},
-                {"tag": "Gospel of John", "source": "detected"},
             ])
             self.assertEqual(rewritten["scripture_references"][0]["reference"], "Psalm 23")
             self.assertEqual(rewritten["scripture_references"][1]["reference"], "1 Corinthians 13:4")
@@ -313,6 +308,7 @@ class NormalizeTopicTests(unittest.TestCase):
             page = (root / "lesson" / "2026-01-01-grace.html").read_text(encoding="utf-8")
             self.assertIn(">Grace</span>", page)
             self.assertNotIn(">Philippians</span>", page)
+            self.assertNotIn(">Gospel of John</span>", page)
             self.assertIn("Is Grace Enough?", page)
             self.assertIn("Psalm 119", page)
             self.assertIn(changed["transcript"], page)
@@ -405,7 +401,7 @@ class ArchiveTopicTests(unittest.TestCase):
             def fake_analysis(_transcript, _description, rss_date):
                 return {
                     "title": "The Grace of Giving",
-                    "speaker": "Pastor Tito Lyro",
+                    "speaker": "Rev. Tim Prussic",
                     "date": rss_date,
                     "session": "AM",
                     "series": "Psalm 119",
@@ -435,6 +431,7 @@ class ArchiveTopicTests(unittest.TestCase):
                             status, detail = import_one(row, data)
             self.assertEqual(status, "imported", detail)
             written = json.loads((data / f"{detail}.json").read_text())
+            self.assertEqual(written["speaker"], "Pastor Tim Prussic")
             self.assertEqual(written["series"], "Psalm 119")
             self.assertEqual(written["tags"], [
                 {"tag": "Sanctification", "source": "detected"},
@@ -447,6 +444,154 @@ class ArchiveTopicTests(unittest.TestCase):
             self.assertEqual(written["transcript"], "archive transcript says is and Psalm 23 and must stay")
             self.assertEqual(written["summary"], "A summary that mentions is and 1 Tim 2.")
             self.assertEqual(written["archive_url"], row["archive_url"])
+
+
+class OwnerTopicDecisionTests(unittest.TestCase):
+    def test_owner_decisions_map_and_drop_without_touching_the_kept_tags(self):
+        cases = {
+            "Soteriology": "Salvation",
+            "soteriology": "Salvation",
+            "SOTERIOLOGY": "Salvation",
+            "Sovereignty": "Sovereignty of God",
+            "sovereignty": "Sovereignty of God",
+            "Sovereignty of God": "Sovereignty of God",
+            "Sovereignty of Christ": "Lordship of Christ",
+            "Perseverance of the Saints": "Perseverance",
+            "Perseverance of Saints": "Perseverance",
+            "Eternal Security": "Perseverance",
+            "eternal security": "Perseverance",
+            "Perseverance": "Perseverance",
+            "Blessed Hope": "Second Coming",
+            "Divine Faithfulness": "Faithfulness of God",
+            "God's Faithfulness": "Faithfulness of God",
+            "God\u2019s Faithfulness": "Faithfulness of God",
+            "Covenant Faithfulness": "Faithfulness of God",
+            "Faithfulness": "Faithfulness",
+            "faithfulness": "Faithfulness",
+            "Divine Love": "Love of God",
+            "Love of Christ": "Love of God",
+            "love of Christ": "Love of God",
+            "Love": "Love",
+            "Love of Neighbor": "Love of Neighbor",
+            "Love of Money": "Love of Money",
+            "Love of God and Neighbor": "Love of God and Neighbor",
+            "Predestination": "Election",
+            "Sovereign Grace": "Grace",
+            "Propitiation": "Atonement",
+            "propitiation": "Atonement",
+            "Substitution": "Atonement",
+            "Cross of Christ": "Cross of Christ",
+            "government": "Government",
+            "Government": "Government",
+            "Confession": "Confession",
+            "confession": "Confession",
+            "Intercession": "Prayer",
+            "INTERCESSION": "Prayer",
+            "Church Community": "Fellowship",
+            "Community": "Fellowship",
+            "community": "Fellowship",
+            "Covenant Community": "Covenant Community",
+            "Christian Community": "Christian Community",
+            "Body of Christ": "Body of Christ",
+            "Apostolic Authority": "Apostolic Authority",
+            "apostolic authority": "apostolic authority",
+            "Apostolic Ministry": "Apostles",
+            "APOSTOLIC TRADITION": "Apostles",
+            "Apostolic Joy": "Apostles",
+            "False Apostles": "False Teaching",
+            "Paul": "Apostle Paul",
+            "paul": "Apostle Paul",
+            "Pauline Theology": "Apostle Paul",
+            "pauline epistles": "Apostle Paul",
+            "Pauline Ministry": "Apostle Paul",
+            "Pauline Exhortation": "Apostle Paul",
+            "Pauline Christology": "Pauline Christology",
+            "Paul's Ministry": "Apostle Paul",
+            "Paul\u2019s Imprisonment": "Apostle Paul",
+            "Paul the Apostle": "Paul the Apostle",
+            "Church Offices": "Church Leadership",
+            "Leadership": "Church Leadership",
+            "leadership": "Church Leadership",
+            "Church Leadership": "Church Leadership",
+            "Leadership Diversity": "Leadership Diversity",
+            "Servant Leadership": "Servant Leadership",
+            "Offices of Christ": "Offices of Christ",
+            "Elders": "Elders",
+            "Wisdom": "Wisdom",
+            "Wisdom Literature": "Wisdom Literature",
+            "Divine Wisdom": "Wisdom",
+            "Manhood": "Gender Roles",
+            "Biblical Manhood": "Gender Roles",
+            "Womanhood": "Gender Roles",
+            "Biblical Womanhood": "Gender Roles",
+            "Masculinity": "Gender Roles",
+            "Biblical Masculinity": "Gender Roles",
+            "Christian Masculinity": "Gender Roles",
+            "Femininity": "Gender Roles",
+            "Biblical Femininity": "Gender Roles",
+            "Christian Femininity": "Gender Roles",
+            "Family Roles": "Gender Roles",
+            "Motherhood": "Motherhood",
+            "Fatherhood": "Fatherhood",
+            "Great Commission": "Great Commission",
+            "Church Planting": "Church Planting",
+            "New Year Resolution": "New Year Resolution",
+            "Christian Nationalism": "Christian Nationalism",
+            "Theonomy": "Theonomy",
+            "Psychological Diagnosis": "Biblical Counseling",
+            "ADHD": "Biblical Counseling",
+            "adhd": "Biblical Counseling",
+            "Westminster Standards": "Westminster Standards",
+            "Westminster Catechism": "Westminster Catechism",
+            "Synod of Dort": "Canons of Dort",
+            "synod of dort": "Canons of Dort",
+            "Salvation": "Salvation",
+            "Redemption": "Redemption",
+            "revelation": "revelation",
+            "Old Testament History": "Old Testament History",
+            "Old Testament Prophecy": "Prophecy",
+            "Biblical Theology": "Biblical Theology",
+            "Theology of God": "Attributes of God",
+            "Medieval Theology": "Medieval Theology",
+        }
+        for old, new in cases.items():
+            self.assertEqual(canonical_topic(old), new, old)
+        for dropped in (
+            "Gospel of John",
+            "gospel of john",
+            "Gospel of Matthew",
+            "Hebrews Exegesis",
+            "Hebrews Commentary",
+            "Philippians Exegesis",
+            "Authorship of Hebrews",
+            "Davidic Psalms",
+            "Penitential Psalm",
+            "Theology",
+            "theology",
+            "THEOLOGY",
+            "Historical Context",
+            "Old Testament",
+            "old testament",
+        ):
+            self.assertIsNone(canonical_topic(dropped), dropped)
+
+    def test_mapping_drops_a_tag_and_keeps_one_canonical_name(self):
+        tags = canonical_tags([
+            {"tag": "Soteriology", "source": "detected"},
+            {"tag": "Salvation", "source": "index"},
+            {"tag": "Gospel of John", "source": "detected"},
+            {"tag": "Propitiation", "source": "detected"},
+            {"tag": "Atonement", "source": "index"},
+            {"tag": "Apostolic Ministry", "source": "detected"},
+            {"tag": "Apostles", "source": "detected"},
+            {"tag": "Love of Neighbor", "source": "detected"},
+        ])
+        self.assertEqual(tags, [
+            {"tag": "Salvation", "source": "index"},
+            {"tag": "Atonement", "source": "index"},
+            {"tag": "Apostles", "source": "detected"},
+            {"tag": "Love of Neighbor", "source": "detected"},
+        ])
 
 
 if __name__ == "__main__":
