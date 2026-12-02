@@ -69,7 +69,7 @@ Extract structured metadata and return ONLY valid JSON with this exact shape:
 
 {
   "title": "string (clean title, no speaker in parentheses)",
-  "speaker": "string (full name with title if present, e.g. 'Pastor Tito Lyro')",
+  "speaker": "string (one canonical name and title, e.g. 'Pastor Tito Lyro', or \\"Unknown\\")",
   "date": "YYYY-MM-DD",
   "session": "AM" | "PM" | null,
   "series": "string or null",
@@ -90,6 +90,7 @@ Extract structured metadata and return ONLY valid JSON with this exact shape:
 
 Rules:
 - Return concise JSON only. Keep every string short so the object is not cut off.
+- speaker: use one canonical name and title for a known person. A list of canonical names follows these rules. If the transcript uses another title or spelling for that person, still write the canonical name. If the speaker is not named, use "Unknown".
 - tags: 4-6 concise topics. Prefer theological terms, capitalized as a topic name (for example "Sanctification", "Sovereignty of God"). Do not invent series names as tags. Do not use a Bible book or chapter as a tag.
 - scripture_references: at most 6 of the most important passages. Normalize to standard form (e.g. "1 Corinthians 15:12-28", not "1 Cor"). Cite a psalm as "Psalm 23", not "Psalms 23". Mark the primary text as "quoted".
 - outline: 3-4 major points. Each point has a short title, 1-2 brief subpoints (one short sentence each), and at most 2 scripture references in that same book form.
@@ -373,7 +374,7 @@ def analyze_with_groq(transcript: str, description: str, rss_date: str) -> dict:
 
     from groq import Groq
     client = Groq(api_key=GROQ_API_KEY)
-    prompt = ANALYSIS_PROMPT + f"\n\nDescription:\n{description}\n\nTranscript:\n{transcript[:12000]}"
+    prompt = metadata_prompt(description, transcript)
     result = _create_metadata_completion(client, prompt)
     content = result.choices[0].message.content or ""
     try:
@@ -473,6 +474,92 @@ def canonical_series(value, aliases: SeriesAliases | None = None):
     return (aliases or load_series_aliases()).canonical(value)
 
 
+_SPEAKER_ALIASES = None
+
+
+class SpeakerAliases:
+    """Old speaker string -> canonical name. Matching is the exact string."""
+
+    def __init__(self, entries: list[tuple[str, str]]):
+        self.entries = entries
+        self.by_exact: dict[str, str] = {}
+        for old, new in entries:
+            if old in self.by_exact:
+                raise RuntimeError(f"speaker alias {old!r} is duplicated")
+            self.by_exact[old] = new
+        for _old, new in entries:
+            if new in self.by_exact:
+                raise RuntimeError(f"canonical speaker {new!r} is also an alias")
+
+    def canonical(self, value):
+        if not isinstance(value, str) or value == "":
+            return value
+        return self.by_exact.get(value, value)
+
+    def matched_name(self, value) -> str | None:
+        """The alias-file spelling of the old name, or None when it is not an alias."""
+        if not isinstance(value, str) or value not in self.by_exact:
+            return None
+        return value
+
+
+def load_speaker_aliases(path: Path | None = None) -> SpeakerAliases:
+    """Read speaker_aliases.json. The default file is cached for the process."""
+    global _SPEAKER_ALIASES
+    if path is None and _SPEAKER_ALIASES is not None:
+        return _SPEAKER_ALIASES
+    src = path or Path(__file__).with_name("speaker_aliases.json")
+    raw = json.loads(src.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not raw:
+        raise RuntimeError(f"{src} must be an object of old speaker names to canonical names")
+    entries: list[tuple[str, str]] = []
+    for old, new in raw.items():
+        if not isinstance(old, str) or not isinstance(new, str) or old == "" or new == "":
+            raise RuntimeError(f"{src} has an invalid speaker alias: {old!r} -> {new!r}")
+        entries.append((old, new))
+    loaded = SpeakerAliases(entries)
+    if path is None:
+        _SPEAKER_ALIASES = loaded
+    return loaded
+
+
+def canonical_speaker(value, aliases: SpeakerAliases | None = None):
+    """Return the canonical speaker when value is an exact alias. Other values stay put.
+
+    None, blank, and any name that is not in the map are returned unchanged,
+    including "Unknown", "Unknown Speaker", and "Carol".
+    """
+    return (aliases or load_speaker_aliases()).canonical(value)
+
+
+def speaker_prompt_clause(aliases: SpeakerAliases | None = None) -> str:
+    """Tell the metadata model which speaker strings to write."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for _old, new in (aliases or load_speaker_aliases()).entries:
+        if new in seen:
+            continue
+        seen.add(new)
+        names.append(new)
+    listed = "; ".join(names)
+    return (
+        "Canonical speaker names: when the speaker is one of these people, write that "
+        f"name exactly and no other title or spelling: {listed}. "
+        "Match the person even if the transcript uses a different title or a shortened name. "
+        'If the speaker is not named, use "Unknown".'
+    )
+
+
+def metadata_prompt(description: str, transcript: str) -> str:
+    """Prompt for one lesson, including the canonical speaker names."""
+    return (
+        ANALYSIS_PROMPT
+        + "\n"
+        + speaker_prompt_clause()
+        + f"\n\nDescription:\n{description}\n\nTranscript:\n{transcript[:12000]}"
+    )
+
+
 # Protestant canon, with Psalms (not Psalm) and Song of Solomon (not Song of Songs).
 CANONICAL_BIBLE_BOOKS = (
     "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy", "Joshua", "Judges", "Ruth",
@@ -510,6 +597,93 @@ def topic_match_key(value: str) -> str:
     return value.translate(_SERIES_PUNCT)
 
 
+# Owner decisions match in any letter case. The alias file stores one spelling.
+# The rest of the map stays case-sensitive, so the Bible-book drop "Revelation"
+# does not remove the topic "revelation".
+_OWNER_CASEFOLD_TOPICS = frozenset({
+    "soteriology",
+    "sovereignty",
+    "perseverance of the saints",
+    "perseverance of saints",
+    "eternal security",
+    "blessed hope",
+    "divine faithfulness",
+    "god's faithfulness",
+    "covenant faithfulness",
+    "divine love",
+    "love of christ",
+    "predestination",
+    "sovereign grace",
+    "propitiation",
+    "substitution",
+    "intercession",
+    "church community",
+    "community",
+    "paul",
+    "pauline theology",
+    "pauline epistles",
+    "pauline ministry",
+    "pauline exhortation",
+    "church offices",
+    "leadership",
+    "divine wisdom",
+    "manhood",
+    "biblical manhood",
+    "womanhood",
+    "biblical womanhood",
+    "masculinity",
+    "biblical masculinity",
+    "christian masculinity",
+    "femininity",
+    "biblical femininity",
+    "christian femininity",
+    "family roles",
+    "psychological diagnosis",
+    "adhd",
+    "synod of dort",
+    "gospel of john",
+    "gospel of matthew",
+    "hebrews exegesis",
+    "hebrews commentary",
+    "philippians exegesis",
+    "authorship of hebrews",
+    "davidic psalms",
+    "penitential psalm",
+    "theology",
+    "historical context",
+    "old testament",
+})
+_PAUL_EXACT = frozenset({
+    "paul",
+    "pauline theology",
+    "pauline epistles",
+    "pauline ministry",
+    "pauline exhortation",
+})
+_NO_TOPIC_RULE = object()
+
+
+def topic_pattern_kind(value) -> str | None:
+    """'apostolic' or 'paul' when an open owner rule matches this tag."""
+    if not isinstance(value, str) or value == "":
+        return None
+    folded = topic_match_key(value).casefold()
+    if folded.startswith("apostolic ") and folded != "apostolic authority":
+        return "apostolic"
+    if folded in _PAUL_EXACT or folded.startswith("paul's "):
+        return "paul"
+    return None
+
+
+def _topic_pattern_canonical(value):
+    kind = topic_pattern_kind(value)
+    if kind == "apostolic":
+        return "Apostles"
+    if kind == "paul":
+        return "Apostle Paul"
+    return _NO_TOPIC_RULE
+
+
 class TopicAliases:
     """Old topic tag -> canonical tag. None means the tag is dropped."""
 
@@ -517,6 +691,7 @@ class TopicAliases:
         self.entries = entries
         self.by_key: dict[str, str | None] = {}
         self.key_name: dict[str, str] = {}
+        self.by_fold: dict[str, str | None] = {}
         for old, new in entries:
             key = topic_match_key(old)
             if key in self.by_key:
@@ -526,6 +701,14 @@ class TopicAliases:
                 )
             self.by_key[key] = new
             self.key_name[key] = old
+            folded = key.casefold()
+            if folded not in _OWNER_CASEFOLD_TOPICS:
+                continue
+            if folded in self.by_fold and self.by_fold[folded] != new:
+                raise RuntimeError(
+                    f"topic alias {old!r} disagrees with another casing of the same owner decision"
+                )
+            self.by_fold[folded] = new
         for _old, new in entries:
             if not isinstance(new, str):
                 continue
@@ -534,12 +717,22 @@ class TopicAliases:
                 raise RuntimeError(f"canonical topic {new!r} is also an alias")
 
     def canonical(self, value):
-        """Canonical tag, None when the tag is dropped, or value when it is not an alias."""
+        """Canonical tag, None when the tag is dropped, or value when it is not an alias.
+
+        Apostolic and Paul pattern rules run first. Exact alias-file spelling is
+        next. Owner decisions then match in any letter case.
+        """
         if not isinstance(value, str) or value == "":
             return value
+        ruled = _topic_pattern_canonical(value)
+        if ruled is not _NO_TOPIC_RULE:
+            return ruled
         key = topic_match_key(value)
         if key in self.by_key:
             return self.by_key[key]
+        folded = key.casefold()
+        if folded in self.by_fold:
+            return self.by_fold[folded]
         return value
 
 
@@ -564,6 +757,11 @@ def load_topic_aliases(path: Path | None = None) -> TopicAliases:
         entries.append((old, new))
     loaded = TopicAliases(entries)
     if path is None:
+        missing = _OWNER_CASEFOLD_TOPICS - set(loaded.by_fold)
+        if missing:
+            raise RuntimeError(
+                f"{src} is missing owner topic decisions: {', '.join(sorted(missing))}"
+            )
         _TOPIC_ALIASES = loaded
     return loaded
 
@@ -571,9 +769,12 @@ def load_topic_aliases(path: Path | None = None) -> TopicAliases:
 def canonical_topic(value, aliases: TopicAliases | None = None):
     """Return the canonical topic. None means the tag should be removed.
 
-    Matching is exact aside from curly versus straight apostrophes and dash variants.
-    Case variants are listed in the alias file. A tag that is not listed is unchanged,
-    including the ones left open for a later decision.
+    Matching folds apostrophes and dashes. Owner-approved decisions also match
+    any letter case. Other tags stay as written, including ones left unchanged
+    on purpose. Two pattern rules are open-ended: every tag that starts with
+    "Apostolic " except Apostolic Authority becomes Apostles, and Paul, the
+    listed Pauline names, and any tag that starts with "Paul's " become
+    Apostle Paul.
     """
     return (aliases or load_topic_aliases()).canonical(value)
 
@@ -833,7 +1034,7 @@ def build_lesson(ep: dict, analysis: dict, transcript: str) -> dict:
     lesson = {
         "id": lesson_id,
         "title": title,
-        "speaker": analysis.get("speaker") or "Unknown",
+        "speaker": canonical_speaker(analysis.get("speaker") or "Unknown"),
         "date": date,
         "session": analysis.get("session"),
         "series": canonical_series(analysis.get("series")),

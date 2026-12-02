@@ -39,6 +39,7 @@ from generate_sermons import (
     apply_topic_and_book_aliases,
     canonical_book_name,
     lesson_page_path,
+    topic_pattern_kind,
 )
 
 # The homepage list still treats Psalm and Song of Songs as their own books.
@@ -347,7 +348,28 @@ def _summary(
         lines.append(f"Lesson pages rewritten: {pages}")
     if rebuilt:
         lines.append("Rebuilt `js/data.js`. Transcript text is not in the catalog.")
+    elif files_changed:
+        lines.append("`js/data.js` would be rebuilt. Transcript text is not in the catalog.")
+    lines.extend(["", "Tags matched by the Apostolic rule (except Apostolic Authority):", ""])
+    lines.extend(_rule_tag_lines(before_lessons, "apostolic"))
+    lines.extend(["", "Tags matched by the Paul rule:", ""])
+    lines.extend(_rule_tag_lines(before_lessons, "paul"))
     return lines
+
+
+def _rule_tag_lines(lessons: list[dict], kind: str) -> list[str]:
+    """Original tag spellings the open Apostolic or Paul rule matches, with lesson counts."""
+    counts: dict[str, int] = {}
+    for lesson in lessons:
+        seen = set()
+        for tag in _tag_names(lesson):
+            if tag in seen or topic_pattern_kind(tag) != kind:
+                continue
+            seen.add(tag)
+            counts[tag] = counts.get(tag, 0) + 1
+    if not counts:
+        return ["- none"]
+    return [f"- {tag}: {counts[tag]}" for tag in sorted(counts, key=str.casefold)]
 
 
 def _load(data_dir: Path) -> list[tuple[Path, str, dict]]:
