@@ -17,10 +17,13 @@ Usage:
   python generate_sermons.py --force "Thomas Aquinas"
 
 Environment variables:
-  GROQ_API_KEY   - Required for transcription (https://console.groq.com)
-  DATA_DIR       - Path to sermon-library/data/ (default: ./data)
-  LESSON_DIR     - Path to sermon-library/lesson/ (default: sibling of DATA_DIR)
-  RSS_URL        - Override RSS feed URL
+  GROQ_API_KEY       - Required for transcription (https://console.groq.com)
+  ANTHROPIC_API_KEY  - Formats the transcript after metadata. If unset, the raw
+                       transcript is kept and the run continues.
+  ANTHROPIC_MODEL    - Haiku model id (default: claude-haiku-5-5)
+  DATA_DIR           - Path to sermon-library/data/ (default: ./data)
+  LESSON_DIR         - Path to sermon-library/lesson/ (default: sibling of DATA_DIR)
+  RSS_URL            - Override RSS feed URL
 """
 
 import argparse
@@ -34,6 +37,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
+
+from format_transcript import format_lesson_record
 
 # ── Configuration ──────────────────────────────────────────────
 RSS_FEEDS = [
@@ -655,16 +660,22 @@ def render_lesson_page(lesson: dict, records: list[dict] | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_lesson_page(lesson: dict, data_dir: Path) -> Path | None:
-    """Write lesson/<id>.html for a record. Leave an existing page untouched."""
+def write_lesson_page(lesson: dict, data_dir: Path, *, overwrite: bool = False, records: list[dict] | None = None) -> Path | None:
+    """Write lesson/<id>.html for a record.
+
+    The weekly run leaves an existing page untouched. The backfill passes
+    overwrite=True for the records it just formatted.
+    """
     lesson_id = lesson.get("id")
     if not isinstance(lesson_id, str) or not lesson_id.strip():
         raise RuntimeError("lesson is missing an id; no lesson page written")
     out = lesson_page_path(data_dir, lesson_id)
-    if out.exists():
+    if out.exists() and not overwrite:
         print(f"  lesson page exists, left unchanged: {out}")
         return None
-    html = render_lesson_page(lesson, _load_records(data_dir))
+    if records is None:
+        records = _load_records(data_dir)
+    html = render_lesson_page(lesson, records)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html)
     print(f"  wrote {out}")
@@ -730,8 +741,11 @@ def process_episode(ep: dict, data_dir: Path, dry_run: bool = False) -> Path | N
     print("  analyzing metadata...")
     analysis = analyze_with_groq(transcript, ep["description"], date)
 
-    # 3. Build & write
+    # 3. Format the transcript, then build and write. Formatting runs after the
+    # outline exists and before the JSON file, so the lesson page embeds it.
+    # A missing key or a rejected edit keeps the Groq transcript.
     lesson = build_lesson(ep, analysis, transcript)
+    lesson = format_lesson_record(lesson)
     # Recompute path in case analysis changed the date/title
     final_path = data_dir / f"{lesson['id']}.json"
     final_path.parent.mkdir(parents=True, exist_ok=True)
