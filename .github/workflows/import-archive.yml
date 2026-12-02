@@ -1,0 +1,159 @@
+name: Import archive.org sermons
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "manifest rebuilds the review file; date-fill and import apply the committed manifest"
+        required: true
+        default: manifest
+        type: choice
+        options:
+          - manifest
+          - date-fill
+          - import
+      limit:
+        description: "How many date-fills or imports to finish successfully, oldest first (default 50). Failures are logged and the run continues."
+        required: false
+        default: "50"
+        type: string
+      push_to_main:
+        description: "Commit directly to sermon-library main instead of opening a pull request"
+        required: false
+        default: false
+        type: boolean
+
+# Shared with generate.yml and backfill-transcripts.yml so only one job writes the library.
+concurrency:
+  group: sermon-library
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  import-archive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sermon-generator (script)
+        uses: actions/checkout@v4
+        with:
+          path: generator
+
+      - name: Checkout sermon-library (data destination)
+        uses: actions/checkout@v4
+        with:
+          repository: adamjhunter-tech/sermon-library
+          path: sermon-library
+          token: ${{ secrets.SERMON_LIBRARY_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install import dependencies
+        if: github.event.inputs.mode == 'import'
+        run: |
+          pip install groq
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: Run archive import
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DATA_DIR: sermon-library/data
+          MODE: ${{ github.event.inputs.mode || 'manifest' }}
+          LIMIT: ${{ github.event.inputs.limit || '50' }}
+        run: |
+          python generator/archive_import.py \
+            --mode "$MODE" \
+            --data-dir sermon-library/data \
+            --manifest generator/archive-import/manifest.json \
+            --limit "$LIMIT"
+
+      - name: Upload manifest
+        if: github.event.inputs.mode == 'manifest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-import-manifest
+          path: |
+            generator/archive-import/manifest.json
+            generator/archive-import/manifest.csv
+          if-no-files-found: error
+
+      - name: Push branch and open pull request on sermon-library
+        if: github.event.inputs.mode != 'manifest' && github.event.inputs.push_to_main != 'true'
+        working-directory: sermon-library
+        env:
+          GH_TOKEN: ${{ secrets.SERMON_LIBRARY_TOKEN }}
+          MODE: ${{ github.event.inputs.mode }}
+        run: |
+          set -euo pipefail
+          branch="import-archive-${GITHUB_RUN_ID}"
+          git config user.name "sermon-bot"
+          git config user.email "bot@example.com"
+          git checkout -b "$branch"
+          git add data lesson js/data.js
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          if [ "$MODE" = "date-fill" ]; then
+            msg="Fill sermon dates from archive.org [skip ci]"
+          else
+            msg="Import archive.org sermons [skip ci]"
+          fi
+          git commit -m "$msg"
+          git push -u origin "$branch"
+          echo "Pushed https://github.com/adamjhunter-tech/sermon-library/tree/${branch}"
+          body="${RUNNER_TEMP}/archive-pr.md"
+          {
+            echo "Archive.org ${MODE} batch."
+            echo
+            echo "See the job summary for imported, date-filled, skipped, failed, and remaining."
+          } > "$body"
+          if gh pr create \
+            --repo adamjhunter-tech/sermon-library \
+            --base main \
+            --head "$branch" \
+            --title "Import archive.org sermons" \
+            --body-file "$body"; then
+            echo "Opened a pull request on adamjhunter-tech/sermon-library"
+          else
+            compare="https://github.com/adamjhunter-tech/sermon-library/compare/main...${branch}?expand=1"
+            echo "::warning::Pushed ${branch} but could not open a pull request. SERMON_LIBRARY_TOKEN needs permission to open pull requests on sermon-library. Open ${compare}"
+            {
+              echo "### Pull request was not opened"
+              echo "The branch was pushed. The token could not open a pull request."
+              echo ""
+              echo "$compare"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Commit and push to sermon-library main
+        if: github.event.inputs.mode != 'manifest' && github.event.inputs.push_to_main == 'true'
+        working-directory: sermon-library
+        env:
+          MODE: ${{ github.event.inputs.mode }}
+        run: |
+          git config user.name "sermon-bot"
+          git config user.email "bot@example.com"
+          git stash && git pull --rebase origin main && git stash pop
+          git add data/ js/data.js lesson/
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+          else
+            if [ "$MODE" = "date-fill" ]; then
+              msg="Fill sermon dates from archive.org [skip ci]"
+            else
+              msg="Import archive.org sermons [skip ci]"
+            fi
+            git commit -m "$msg"
+            git push
+            {
+              echo ""
+              echo "Committed the archive.org ${MODE} batch to sermon-library main."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

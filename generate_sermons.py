@@ -618,6 +618,14 @@ def render_lesson_page(lesson: dict, records: list[dict] | None = None) -> str:
             f'    <a href="{_html_escape(soundcloud)}" target="_blank" rel="noopener" '
             'class="soundcloud-btn">&#9654; Listen on SoundCloud</a>'
         )
+    # archive.org imports have no SoundCloud URL. app.js never draws a listen
+    # link, so the button has to be in this shell. A missing URL adds nothing.
+    archive = lesson.get("archive_url")
+    if isinstance(archive, str) and archive.strip():
+        lines.append(
+            f'    <a href="{_html_escape(archive.strip())}" target="_blank" rel="noopener" '
+            'class="soundcloud-btn" style="background:#1f4b3a">&#9654; Listen on Archive.org</a>'
+        )
     lines.extend([
         "  </header>",
         "",

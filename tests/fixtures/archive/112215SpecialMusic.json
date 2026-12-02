@@ -1,0 +1,50 @@
+{
+  "metadata": {
+    "identifier": "112215SpecialMusic",
+    "title": "11 22 15 Special Music",
+    "date": "2015-11-22",
+    "subject": [
+      "The Bible Presbyterian Church of Olympia",
+      "special music",
+      "Len Pine"
+    ],
+    "publicdate": "2015-11-22 20:54:27"
+  },
+  "files": [
+    {
+      "name": "11-22-15 - Special Music.mp3",
+      "source": "original",
+      "format": "VBR MP3",
+      "size": "1682296",
+      "original": null
+    },
+    {
+      "name": "112215SpecialMusic_files.xml",
+      "source": "original",
+      "format": "Metadata",
+      "size": null,
+      "original": null
+    },
+    {
+      "name": "112215SpecialMusic_meta.sqlite",
+      "source": "original",
+      "format": "Metadata",
+      "size": "11264",
+      "original": null
+    },
+    {
+      "name": "112215SpecialMusic_meta.xml",
+      "source": "original",
+      "format": "Metadata",
+      "size": "1036",
+      "original": null
+    },
+    {
+      "name": "__ia_thumb.jpg",
+      "source": "original",
+      "format": "JPEG Thumb",
+      "size": "3220",
+      "original": null
+    }
+  ]
+}

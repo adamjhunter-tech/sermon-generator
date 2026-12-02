@@ -75,6 +75,50 @@ Local dry run, with no API calls:
 DATA_DIR=/path/to/sermon-library/data python backfill_transcripts.py --dry-run --limit 10
 ```
 
+## Archive.org import
+
+Older sermons that are not already in the library can be imported from archive.org. This is a one-off. There is no schedule and no standing archive.org feed. The Monday generator, its limit, and the SoundCloud feeds are unchanged.
+
+The source is every audio item uploaded by `webmaster@olympiabp.net`. The manifest builder reads the archive.org scrape API, then each item's metadata API. A sermon date is parsed from the original audio filename or the title (`01-31-10-...`, `06-08-2025-pm-...`). The metadata date field is ignored, because it is sometimes a year off. A passage such as `Luke 9-23-27` is not treated as a date. Items with no usable date are flagged and are not imported.
+
+Matching compares a normalized title with the library. Speaker names, scripture references, dates, and AM/PM are removed first. The decisions are:
+
+- `import` — a dated sermon with no library match
+- `date-fill <library id>` — the same title as one undated library lesson. The run writes that date, an `archive_url`, and the session when the filename says AM or PM. Nothing else in the lesson changes.
+- `skip-existing` — the same date and the same title are already in the library
+- `skip-same-title-other-year` — the same title as a library lesson from a different year. It is not imported. Change that row to `import` in the JSON if a specific one should be added later.
+- `skip-uncertain` — the item might already be in the library. It is not imported.
+- `skip-duplicate` — another archive item is the same recording
+- `skip-non-sermon` — a test encode or special music
+
+`archive-import/manifest.json` is the file the job reads. `archive-import/manifest.csv` is the same rows for review. Edit the JSON `decision` field to override a row.
+
+Build or refresh it locally, with read-only archive.org calls:
+
+```bash
+DATA_DIR=/path/to/sermon-library/data python build_archive_manifest.py \
+  --out archive-import/manifest.json
+```
+
+In GitHub: Actions → Import archive.org sermons → Run workflow.
+
+- `mode`: `manifest` rebuilds the manifest and uploads it as an artifact. It does not change sermon-library. This is the default.
+- `mode`: `date-fill` applies date-fill rows, oldest first.
+- `mode`: `import` transcribes import rows, oldest first, with Groq `whisper-large-v3` and Qwen metadata, then Claude Haiku formatting. New lessons store `archive_url` and do not store `soundcloud_url`. An id that already exists is left alone, and an identifier that was already imported is skipped, so a rerun resumes.
+- `limit`: how many date-fills or imports to finish successfully. The default is 50. A failure is logged and the run continues.
+- `push_to_main`: defaults to false. The job pushes `import-archive-<run id>` and opens a pull request on sermon-library. Set it to true to commit on sermon-library `main` instead, using the same stash, rebase, and push sequence as the transcript backfill.
+
+The job uses the `sermon-library` concurrency group, shared with the weekly generator and the backfill, so only one of them writes the library at a time. The job summary prints imported, date-filled, skipped, failed, and remaining.
+
+A lesson page with no `soundcloud_url` still renders. When `archive_url` is present, the page builder adds a "Listen on Archive.org" link. `js/app.js` does not draw listen links, so no library JavaScript change is required.
+
+Local dry run, with no downloads:
+
+```bash
+DATA_DIR=/path/to/sermon-library/data python archive_import.py \
+  --mode import --dry-run --limit 5
+```
+
 ## GitHub Actions
 
 The weekly job is `.github/workflows/generate.yml` in this repository. It checks out sermon-library, runs `generate_sermons.py`, and pushes new lessons to sermon-library `main`. Store `GROQ_API_KEY` and `ANTHROPIC_API_KEY` as secrets on this repository. The Monday schedule and the workflow's default limit of 4 are unchanged.

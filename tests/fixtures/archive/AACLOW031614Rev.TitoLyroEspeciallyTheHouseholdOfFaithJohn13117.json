@@ -1,0 +1,53 @@
+{
+  "metadata": {
+    "identifier": "AACLOW031614Rev.TitoLyroEspeciallyTheHouseholdOfFaithJohn13117",
+    "title": "AAC LOW 03 16 14 Rev. Tito Lyro Especially The Household Of Faith John 13 1 17",
+    "date": null,
+    "subject": "TEST",
+    "publicdate": "2014-03-16 20:22:32"
+  },
+  "files": [
+    {
+      "name": "AAC-LOW - 03-16-14 - Rev. Tito Lyro - Especially the Household of Faith - John 13_1-17.m4a",
+      "source": "original",
+      "format": "Apple Lossless Audio",
+      "size": "17419737",
+      "original": null
+    },
+    {
+      "name": "AAC-LOW - 03-16-14 - Rev. Tito Lyro - Especially the Household of Faith - John 13_1-17.mp3",
+      "source": "derivative",
+      "format": "VBR MP3",
+      "size": "24488448",
+      "original": "AAC-LOW - 03-16-14 - Rev. Tito Lyro - Especially the Household of Faith - John 13_1-17.m4a"
+    },
+    {
+      "name": "AACLOW031614Rev.TitoLyroEspeciallyTheHouseholdOfFaithJohn13117_files.xml",
+      "source": "original",
+      "format": "Metadata",
+      "size": null,
+      "original": null
+    },
+    {
+      "name": "AACLOW031614Rev.TitoLyroEspeciallyTheHouseholdOfFaithJohn13117_meta.sqlite",
+      "source": "original",
+      "format": "Metadata",
+      "size": "11264",
+      "original": null
+    },
+    {
+      "name": "AACLOW031614Rev.TitoLyroEspeciallyTheHouseholdOfFaithJohn13117_meta.xml",
+      "source": "original",
+      "format": "Metadata",
+      "size": "913",
+      "original": null
+    },
+    {
+      "name": "__ia_thumb.jpg",
+      "source": "original",
+      "format": "JPEG Thumb",
+      "size": "2466",
+      "original": null
+    }
+  ]
+}
