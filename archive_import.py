@@ -46,6 +46,7 @@ from generate_sermons import (
     _retry_wait_seconds,
     analyze_with_groq,
     build_lesson,
+    canonical_series,
     slugify,
     transcribe_groq,
     write_lesson_page,
@@ -1262,6 +1263,10 @@ def import_one(row: dict, data_dir: Path) -> tuple[str, str]:
         lesson["date"] = parsed
         lesson.pop("soundcloud_url", None)
         lesson["archive_url"] = row.get("archive_url") or details_url(identifier)
+        # build_lesson already folds aliases. Apply the map again at the write
+        # so the archive lesson cannot keep an old series name.
+        if "series" in lesson:
+            lesson["series"] = canonical_series(lesson.get("series"))
         out = data_dir / f"{lesson_id}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(lesson, indent=2, ensure_ascii=False) + "\n")

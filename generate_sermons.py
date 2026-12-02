@@ -387,6 +387,92 @@ def analyze_with_groq(transcript: str, description: str, rss_date: str) -> dict:
         raise
 
 
+# Curly apostrophes and dash characters fold to ASCII so an alias matches the
+# library string either way. The stored canonical name is written unchanged.
+_SERIES_PUNCT = str.maketrans({
+    "\u2018": "'",  # ‘
+    "\u2019": "'",  # ’
+    "\u02bc": "'",  # ʼ
+    "\u2010": "-",  # ‐
+    "\u2011": "-",  # ‑
+    "\u2012": "-",  # ‒
+    "\u2013": "-",  # –
+    "\u2014": "-",  # —
+    "\u2015": "-",  # ―
+    "\u2212": "-",  # −
+})
+_SERIES_ALIASES = None
+
+
+def series_match_key(value: str) -> str:
+    """Exact series text, with apostrophe and dash variants folded."""
+    return value.translate(_SERIES_PUNCT)
+
+
+class SeriesAliases:
+    """Old series name -> canonical name, in file order."""
+
+    def __init__(self, entries: list[tuple[str, str]]):
+        self.entries = entries
+        self.by_key: dict[str, str] = {}
+        self.key_name: dict[str, str] = {}
+        for old, new in entries:
+            key = series_match_key(old)
+            if key in self.by_key:
+                raise RuntimeError(
+                    f"series alias {old!r} duplicates {self.key_name[key]!r} "
+                    "after apostrophe and dash folding"
+                )
+            self.by_key[key] = new
+            self.key_name[key] = old
+        alias_keys = set(self.by_key)
+        for _old, new in entries:
+            if series_match_key(new) in alias_keys:
+                raise RuntimeError(f"canonical series name {new!r} is also an alias")
+
+    def canonical(self, value):
+        if not isinstance(value, str) or not value:
+            return value
+        return self.by_key.get(series_match_key(value), value)
+
+    def matched_name(self, value) -> str | None:
+        """The alias-file spelling of the old name, or None when it is not an alias."""
+        if not isinstance(value, str) or not value:
+            return None
+        return self.key_name.get(series_match_key(value))
+
+
+def load_series_aliases(path: Path | None = None) -> SeriesAliases:
+    """Read series_aliases.json. The default file is cached for the process."""
+    global _SERIES_ALIASES
+    if path is None and _SERIES_ALIASES is not None:
+        return _SERIES_ALIASES
+    src = path or Path(__file__).with_name("series_aliases.json")
+    raw = json.loads(src.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not raw:
+        raise RuntimeError(f"{src} must be an object of old series names to canonical names")
+    entries: list[tuple[str, str]] = []
+    for old, new in raw.items():
+        if not isinstance(old, str) or not isinstance(new, str) or old == "" or new == "":
+            raise RuntimeError(f"{src} has an invalid alias: {old!r} -> {new!r}")
+        entries.append((old, new))
+    loaded = SeriesAliases(entries)
+    if path is None:
+        _SERIES_ALIASES = loaded
+    return loaded
+
+
+def canonical_series(value, aliases: SeriesAliases | None = None):
+    """Return the canonical series name when value is an alias. Other values stay put.
+
+    None, blank, and any name that is not in the map are returned unchanged.
+    Matching is exact aside from curly versus straight apostrophes and dash variants.
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    return (aliases or load_series_aliases()).canonical(value)
+
+
 def build_lesson(ep: dict, analysis: dict, transcript: str) -> dict:
     date = analysis.get("date") or parse_date(ep["pubDate"])
     title = analysis.get("title") or ep["title"]
@@ -400,7 +486,7 @@ def build_lesson(ep: dict, analysis: dict, transcript: str) -> dict:
         "speaker": analysis.get("speaker") or "Unknown",
         "date": date,
         "session": analysis.get("session"),
-        "series": analysis.get("series"),
+        "series": canonical_series(analysis.get("series")),
         "series_part": analysis.get("series_part"),
         "parts": 1,
         "source_files": [f"{lesson_id}.txt"],
