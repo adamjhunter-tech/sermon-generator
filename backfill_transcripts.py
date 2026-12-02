@@ -7,8 +7,12 @@ Format existing sermon-library transcripts, newest date first.
 The weekly generator formats a sermon before its JSON file is written. This
 script does the same for records that do not yet have a `formatted` marker.
 It rewrites those JSON files, regenerates their lesson pages, and rebuilds
-js/data.js. It does not commit or push. The workflow opens a review pull
-request on sermon-library.
+js/data.js. It does not commit or push. The workflow either opens a review
+pull request on sermon-library or, when push_to_main is set, commits to main.
+
+`limit` is how many records to format successfully. A record that fails
+validation or errors is logged and not tried again in this run, and the walk
+continues until that many successes or the queue is exhausted.
 
   # Show the next 10 records. No API call and no writes.
   DATA_DIR=/path/to/sermon-library/data python backfill_transcripts.py --dry-run
@@ -27,13 +31,14 @@ from pathlib import Path
 
 from format_transcript import (
     AnthropicClient,
+    FormatRejected,
     api_key,
+    format_lesson_record,
     has_existing_structure,
     is_formatted,
     newest_first_key,
     rebuild_data_js,
     source_transcript,
-    format_lesson_record,
 )
 from generate_sermons import _load_records, write_lesson_page
 
@@ -76,17 +81,57 @@ def _write_report(path: str, lines: list[str]) -> None:
     dest.write_text("\n".join(lines).rstrip() + "\n")
 
 
+def _lesson_label(path: Path, lesson: dict) -> str:
+    lesson_id = lesson.get("id")
+    if isinstance(lesson_id, str) and lesson_id.strip():
+        return lesson_id
+    return path.stem
+
+
+def _count_unformatted(data_dir: Path) -> int:
+    return sum(1 for _, lesson in load_lesson_files(data_dir) if not is_formatted(lesson))
+
+
+def _publish_counts(formatted: list[str], skipped: list[tuple[str, str]], failed: list[tuple[str, str]], remaining: int) -> None:
+    """Print the batch counts and append them to the Actions job summary."""
+    lines = [
+        "## Backfill transcript formatting",
+        "",
+        f"- formatted: {len(formatted)}",
+        f"- skipped: {len(skipped)}",
+        f"- failed: {len(failed)}",
+        f"- remaining unformatted: {remaining}",
+    ]
+    if skipped:
+        lines.extend(["", "### Skipped", ""])
+        lines.extend(f"- `{label}`: {reason}" for label, reason in skipped)
+    if failed:
+        lines.extend(["", "### Failed", ""])
+        lines.extend(f"- `{label}`: {reason}" for label, reason in failed)
+    text = "\n".join(lines).rstrip() + "\n"
+    print(text, end="")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(text)
+
+
 def run(data_dir: Path, limit: int, dry_run: bool) -> int:
     loaded = load_lesson_files(data_dir)
-    selected = select_pending(loaded, limit)
-    print(f"{len(loaded)} lesson file(s); {sum(1 for _, lesson in loaded if not is_formatted(lesson))} unformatted")
-    if not selected:
+    pending = select_pending(loaded, len(loaded))
+    print(f"{len(loaded)} lesson file(s); {len(pending)} unformatted")
+    preview = pending[:limit]
+    if not preview:
         print("No unformatted records to process.")
+        _publish_counts([], [], [], 0)
         _write_report(os.environ.get("FORMAT_REPORT", ""), ["No unformatted records to process."])
         return 0
 
-    print(f"{'Would process' if dry_run else 'Will process'} {len(selected)} record(s), newest first:")
-    for _, lesson in selected:
+    print(
+        f"{'Would process' if dry_run else 'Will format'} up to {limit} record(s), newest first. "
+        "A record that fails is skipped for the rest of this run."
+    )
+    for _, lesson in preview:
         date = lesson.get("date") if isinstance(lesson.get("date"), str) else ""
         print(f"PENDING\t{date or '-'}\t{lesson.get('id')}\t{_mode(lesson)}")
 
@@ -104,7 +149,9 @@ def run(data_dir: Path, limit: int, dry_run: bool) -> int:
 
     client = AnthropicClient()
     written: list[str] = []
-    failed: list[str] = []
+    skipped: list[tuple[str, str]] = []
+    failed: list[tuple[str, str]] = []
+    attempted: set[str] = set()
     report = [
         "## Summary",
         "",
@@ -118,12 +165,30 @@ def run(data_dir: Path, limit: int, dry_run: bool) -> int:
         "## Records",
         "",
     ]
-    for path, lesson in selected:
-        label = lesson.get("id") or path.stem
+    for path, lesson in pending:
+        if len(written) >= limit:
+            break
+        label = _lesson_label(path, lesson)
+        if label in attempted:
+            continue
+        attempted.add(label)
         mode = _mode(lesson)
-        updated = format_lesson_record(lesson, client=client)
+        try:
+            updated = format_lesson_record(lesson, client=client, reraise=True)
+        except FormatRejected as exc:
+            reason = str(exc)
+            skipped.append((label, reason))
+            print(f"SKIP\t{label}\t{reason}", file=sys.stderr)
+            continue
+        except Exception as exc:
+            reason = str(exc)
+            failed.append((label, reason))
+            print(f"FAIL\t{label}\t{reason}", file=sys.stderr)
+            continue
         if updated is lesson or not is_formatted(updated):
-            failed.append(label)
+            reason = "transcript was left unchanged"
+            skipped.append((label, reason))
+            print(f"SKIP\t{label}\t{reason}", file=sys.stderr)
             continue
         path.write_text(json.dumps(updated, indent=2, ensure_ascii=False) + "\n")
         written.append(label)
@@ -131,32 +196,45 @@ def run(data_dir: Path, limit: int, dry_run: bool) -> int:
         report.append(f"- `{label}` ({date}) — {mode}")
         print(f"  wrote {path}")
 
-    if not written:
+    page_records = _load_records(data_dir) if written else []
+    for lesson_id in written:
+        lesson = next((record for record in page_records if record.get("id") == lesson_id), None)
+        if lesson is None:
+            reason = "JSON was written but the lesson could not be reloaded"
+            failed.append((lesson_id, reason))
+            print(f"FAIL\t{lesson_id}\t{reason}", file=sys.stderr)
+            continue
+        try:
+            write_lesson_page(lesson, data_dir, overwrite=True, records=page_records)
+        except Exception as exc:
+            reason = f"lesson page: {exc}"
+            failed.append((lesson_id, reason))
+            print(f"FAIL\t{lesson_id}\t{reason}", file=sys.stderr)
+    catalog_count = rebuild_data_js(data_dir) if written else None
+
+    remaining = _count_unformatted(data_dir)
+    _publish_counts(written, skipped, failed, remaining)
+    if catalog_count is not None:
+        report.extend(["", f"Rebuilt `js/data.js` with {catalog_count} lessons. Transcript text is not in the catalog.", ""])
+    if skipped or failed:
+        report.extend(["", "## Left unchanged this run", ""])
+        report.extend(f"- `{label}` (skipped): {reason}" for label, reason in skipped)
+        report.extend(f"- `{label}` (failed): {reason}" for label, reason in failed)
+    report.extend([
+        "",
+        f"formatted: {len(written)}",
+        f"skipped: {len(skipped)}",
+        f"failed: {len(failed)}",
+        f"remaining unformatted: {remaining}",
+        "",
+    ])
+    _write_report(os.environ.get("FORMAT_REPORT", ""), report)
+    if not written and (skipped or failed):
         print(
-            f"ERROR: {len(failed)} record(s) failed and nothing was written: {', '.join(failed)}",
+            f"ERROR: formatted 0 record(s); skipped {len(skipped)}; failed {len(failed)}.",
             file=sys.stderr,
         )
         return 1
-
-    records = _load_records(data_dir)
-    for lesson_id in written:
-        lesson = next((record for record in records if record.get("id") == lesson_id), None)
-        if lesson is None:
-            print(f"ERROR: {lesson_id} was written but could not be reloaded for its lesson page", file=sys.stderr)
-            return 1
-        write_lesson_page(lesson, data_dir, overwrite=True, records=records)
-    count = rebuild_data_js(data_dir)
-
-    if failed:
-        report.extend(["", "## Left unchanged", ""])
-        report.extend(f"- `{label}`" for label in failed)
-        print(
-            f"WARNING: {len(failed)} record(s) were left unchanged and will be tried again: {', '.join(failed)}",
-            file=sys.stderr,
-        )
-    report.extend(["", f"Rebuilt `js/data.js` with {count} lessons. Transcript text is not in the catalog.", ""])
-    _write_report(os.environ.get("FORMAT_REPORT", ""), report)
-    print(f"Done. Formatted {len(written)} record(s).")
     return 0
 
 

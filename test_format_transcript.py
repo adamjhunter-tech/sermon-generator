@@ -31,7 +31,8 @@ from format_transcript import (
     outline_titles,
     rebuild_data_js,
 )
-from backfill_transcripts import load_lesson_files, select_pending
+from backfill_transcripts import load_lesson_files, run, select_pending
+from format_transcript import FormatRejected
 from generate_sermons import write_lesson_page
 
 
@@ -578,6 +579,68 @@ class FormatTranscriptTests(unittest.TestCase):
         after = subprocess.check_output(["git", "-C", "/tmp/sermon-library", "status", "--porcelain"], text=True)
         self.assertEqual(before, after)
 
+    def test_backfill_skips_a_failed_record_and_still_fills_the_limit(self):
+        calls = []
+
+        def fake(lesson, **kwargs):
+            calls.append(lesson["id"])
+            if lesson["id"] == "bad-new":
+                raise FormatRejected("retained text does not match")
+            if lesson["id"] == "bad-api":
+                raise RuntimeError("api down")
+            updated = dict(lesson)
+            updated["transcript"] = "Cleaned sermon text."
+            updated["transcript_raw"] = lesson["transcript"]
+            updated["formatted"] = "claude-haiku-5-5/1"
+            return updated
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "data"
+            data.mkdir()
+            lessons = [
+                ("bad-new", "2026-11-29"),
+                ("bad-api", "2026-11-22"),
+                ("good-a", "2026-11-15"),
+                ("good-b", "2026-11-08"),
+                ("good-c", "2026-10-01"),
+            ]
+            for lesson_id, date in lessons:
+                record = {
+                    "id": lesson_id,
+                    "title": lesson_id,
+                    "date": date,
+                    "speaker": "Pastor",
+                    "transcript": f"Transcript for {lesson_id}.",
+                    "outline": [],
+                    "tags": [],
+                    "scripture_references": [],
+                    "summary": "",
+                }
+                (data / f"{lesson_id}.json").write_text(json.dumps(record))
+            summary = root / "summary.md"
+            with mock.patch.dict(os.environ, {
+                "ANTHROPIC_API_KEY": "test-key",
+                "GITHUB_STEP_SUMMARY": str(summary),
+                "FORMAT_REPORT": str(root / "report.md"),
+            }):
+                with mock.patch("backfill_transcripts.format_lesson_record", side_effect=fake):
+                    code = run(data, limit=2, dry_run=False)
+            self.assertEqual(code, 0)
+            self.assertEqual(calls, ["bad-new", "bad-api", "good-a", "good-b"])
+            self.assertEqual(json.loads((data / "good-a.json").read_text())["formatted"], "claude-haiku-5-5/1")
+            self.assertNotIn("formatted", json.loads((data / "bad-new.json").read_text()))
+            self.assertNotIn("formatted", json.loads((data / "good-c.json").read_text()))
+            text = summary.read_text()
+            self.assertIn("- formatted: 2", text)
+            self.assertIn("- skipped: 1", text)
+            self.assertIn("- failed: 1", text)
+            self.assertIn("- remaining unformatted: 3", text)
+            self.assertIn("retained text does not match", text)
+            self.assertTrue((root / "lesson" / "good-a.html").exists())
+            self.assertTrue((root / "lesson" / "good-b.html").exists())
+            self.assertFalse((root / "lesson" / "good-c.html").exists())
+
     def test_workflows_keep_schedule_limit_and_backfill_is_dispatch_only(self):
         generate = (ROOT / ".github/workflows/generate.yml").read_text()
         backfill = (ROOT / ".github/workflows/backfill-transcripts.yml").read_text()
@@ -591,6 +654,11 @@ class FormatTranscriptTests(unittest.TestCase):
         self.assertNotIn("schedule:", backfill)
         self.assertIn("workflow_dispatch:", backfill)
         self.assertIn('default: "10"', backfill)
+        self.assertIn("push_to_main:", backfill)
+        self.assertIn("default: false", backfill)
+        self.assertIn("github.event.inputs.push_to_main != 'true'", backfill)
+        self.assertIn("github.event.inputs.push_to_main == 'true'", backfill)
+        self.assertIn("git stash && git pull --rebase origin main && git stash pop", backfill)
         self.assertIn("secrets.SERMON_LIBRARY_TOKEN", backfill)
         self.assertIn("secrets.ANTHROPIC_API_KEY", backfill)
         self.assertIn('model="whisper-large-v3"', script)

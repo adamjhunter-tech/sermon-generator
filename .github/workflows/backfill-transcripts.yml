@@ -4,10 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        description: "Number of unformatted records to process, newest first (default 10)"
+        description: "How many records to format successfully, newest first (default 10). Validation failures are skipped and the run continues."
         required: false
         default: "10"
         type: string
+      push_to_main:
+        description: "Commit directly to sermon-library main instead of opening a pull request"
+        required: false
+        default: false
+        type: boolean
 
 # Shared with generate.yml so a backfill cannot write sermon-library while the weekly job does.
 concurrency:
@@ -47,6 +52,7 @@ jobs:
           python generator/backfill_transcripts.py --limit "${{ github.event.inputs.limit || '10' }}"
 
       - name: Push branch and open pull request on sermon-library
+        if: github.event.inputs.push_to_main != 'true'
         working-directory: sermon-library
         env:
           GH_TOKEN: ${{ secrets.SERMON_LIBRARY_TOKEN }}
@@ -83,5 +89,24 @@ jobs:
               echo "The branch was pushed. The token could not open a pull request."
               echo ""
               echo "$compare"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Commit and push to sermon-library main
+        if: github.event.inputs.push_to_main == 'true'
+        working-directory: sermon-library
+        run: |
+          git config user.name "sermon-bot"
+          git config user.email "bot@example.com"
+          git stash && git pull --rebase origin main && git stash pop
+          git add data/ js/data.js lesson/
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "Format sermon transcripts [skip ci]"
+            git push
+            {
+              echo ""
+              echo "Committed formatted transcripts to sermon-library main."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
