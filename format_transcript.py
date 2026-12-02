@@ -601,11 +601,12 @@ def _warn_missing_key() -> None:
     )
 
 
-def format_lesson_record(lesson: dict, *, client=None, chunk_chars: int = DEFAULT_CHUNK_CHARS) -> dict:
+def format_lesson_record(lesson: dict, *, client=None, chunk_chars: int = DEFAULT_CHUNK_CHARS, reraise: bool = False) -> dict:
     """Return a new record with transcript_raw, formatted markdown, and a formatted marker.
 
     The input record is returned unchanged when the key is missing, the record is
     already formatted, or the edits are rejected. Callers can keep writing the sermon.
+    The backfill passes reraise=True so it can skip that record and continue the batch.
     """
     if not isinstance(lesson, dict) or is_formatted(lesson):
         return lesson
@@ -631,6 +632,8 @@ def format_lesson_record(lesson: dict, *, client=None, chunk_chars: int = DEFAUL
             f"WARNING: transcript formatting failed for {label} ({exc}); leaving the transcript unchanged",
             file=sys.stderr,
         )
+        if reraise:
+            raise
         return lesson
     print(
         f"  formatted {label}: cut {result.cut} characters, "

@@ -59,13 +59,15 @@ The call is plain HTTPS to the Anthropic Messages API, with retries and backoff 
 
 The weekly workflow only formats sermons it creates. Existing lessons are formatted by **Backfill transcript formatting** (`.github/workflows/backfill-transcripts.yml`).
 
-It has no schedule. In GitHub: Actions → Backfill transcript formatting → Run workflow. The `limit` input defaults to 10 and is how many not-yet-formatted records to process, newest `date` first. A missing date, a blank date, and `Unknown` go last.
+It has no schedule. In GitHub: Actions → Backfill transcript formatting → Run workflow. The `limit` input defaults to 10 and is how many records to format successfully, newest `date` first. A missing date, a blank date, and `Unknown` go last. A record that fails validation or errors is logged and not tried again in that run, and the walk continues until `limit` successes or the queue is exhausted. The job summary prints formatted, skipped, failed, and remaining unformatted.
 
-The workflow checks out `adamjhunter-tech/sermon-library` with `SERMON_LIBRARY_TOKEN`, the same way the weekly job does. It rewrites `data/<id>.json` for that batch, regenerates those `lesson/<id>.html` pages, rebuilds `js/data.js` (transcripts stay out of the catalog), and pushes a `format-transcripts-<run id>` branch. It then opens a pull request against `main` on sermon-library for review. It does not commit to `main`.
+The workflow checks out `adamjhunter-tech/sermon-library` with `SERMON_LIBRARY_TOKEN`, the same way the weekly job does. It rewrites `data/<id>.json` for that batch, regenerates those `lesson/<id>.html` pages, and rebuilds `js/data.js` (transcripts stay out of the catalog).
+
+By default it pushes a `format-transcripts-<run id>` branch and opens a pull request against `main` on sermon-library. Set `push_to_main` to commit directly to sermon-library `main` instead. That path uses the weekly job's sequence: stash, `git pull --rebase origin main`, stash pop, then commit and push, so a commit that landed during the run is not overwritten. The commit message is `Format sermon transcripts [skip ci]`. `push_to_main` defaults to false.
 
 It uses the concurrency group `sermon-library`, shared with the weekly generator, so the two jobs cannot run at the same time.
 
-`SERMON_LIBRARY_TOKEN` already needs contents write on sermon-library, because the weekly job pushes with it. Opening the review pull request also needs pull-request write on that repository. If the token cannot open a pull request, the branch is still pushed and the log prints the compare URL.
+`SERMON_LIBRARY_TOKEN` needs contents write on sermon-library, because both the weekly job and `push_to_main` push with it. Opening the review pull request also needs pull-request write on that repository. If the token cannot open a pull request, the branch is still pushed and the log prints the compare URL. `push_to_main` does not open a pull request.
 
 Local dry run, with no API calls:
 
