@@ -1,0 +1,116 @@
+name: Normalize topics and Bible books
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the diff summary and write nothing"
+        required: false
+        default: true
+        type: boolean
+      push_to_main:
+        description: "Commit directly to sermon-library main instead of opening a pull request"
+        required: false
+        default: false
+        type: boolean
+
+# Shared with generate.yml, backfill-transcripts.yml, import-archive.yml, and
+# normalize-series.yml so only one job writes the library.
+concurrency:
+  group: sermon-library
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  normalize-topics:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sermon-generator (script)
+        uses: actions/checkout@v4
+        with:
+          path: generator
+
+      - name: Checkout sermon-library (data destination)
+        uses: actions/checkout@v4
+        with:
+          repository: adamjhunter-tech/sermon-library
+          path: sermon-library
+          token: ${{ secrets.SERMON_LIBRARY_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Normalize topics and Bible books
+        env:
+          DATA_DIR: sermon-library/data
+          TOPIC_REPORT: ${{ runner.temp }}/topic-report.md
+        run: |
+          if [ "${{ github.event.inputs.dry_run }}" = "false" ]; then
+            python generator/normalize_topics.py --data-dir sermon-library/data
+          else
+            python generator/normalize_topics.py --data-dir sermon-library/data --dry-run
+          fi
+
+      - name: Push branch and open pull request on sermon-library
+        if: github.event.inputs.dry_run == 'false' && github.event.inputs.push_to_main != 'true'
+        working-directory: sermon-library
+        env:
+          GH_TOKEN: ${{ secrets.SERMON_LIBRARY_TOKEN }}
+          TOPIC_REPORT: ${{ runner.temp }}/topic-report.md
+        run: |
+          set -euo pipefail
+          branch="normalize-topics-${GITHUB_RUN_ID}"
+          git config user.name "sermon-bot"
+          git config user.email "bot@example.com"
+          git checkout -b "$branch"
+          git add data lesson js/data.js
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Normalize sermon topics and Bible book names [skip ci]"
+          git push -u origin "$branch"
+          echo "Pushed https://github.com/adamjhunter-tech/sermon-library/tree/${branch}"
+          if [ ! -f "$TOPIC_REPORT" ]; then
+            printf '%s\n' 'Normalized sermon topics and Bible book names.' > "$TOPIC_REPORT"
+          fi
+          if gh pr create \
+            --repo adamjhunter-tech/sermon-library \
+            --base main \
+            --head "$branch" \
+            --title "Normalize sermon topics and Bible book names" \
+            --body-file "$TOPIC_REPORT"; then
+            echo "Opened a pull request on adamjhunter-tech/sermon-library"
+          else
+            compare="https://github.com/adamjhunter-tech/sermon-library/compare/main...${branch}?expand=1"
+            echo "::warning::Pushed ${branch} but could not open a pull request. SERMON_LIBRARY_TOKEN needs permission to open pull requests on sermon-library. Open ${compare}"
+            {
+              echo "### Pull request was not opened"
+              echo "The branch was pushed. The token could not open a pull request."
+              echo ""
+              echo "$compare"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Commit and push to sermon-library main
+        if: github.event.inputs.dry_run == 'false' && github.event.inputs.push_to_main == 'true'
+        working-directory: sermon-library
+        run: |
+          git config user.name "sermon-bot"
+          git config user.email "bot@example.com"
+          git stash && git pull --rebase origin main && git stash pop
+          git add data/ js/data.js lesson/
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "Normalize sermon topics and Bible book names [skip ci]"
+            git push
+            {
+              echo ""
+              echo "Committed normalized topics and Bible book names to sermon-library main."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

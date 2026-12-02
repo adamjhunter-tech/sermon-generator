@@ -90,9 +90,9 @@ Extract structured metadata and return ONLY valid JSON with this exact shape:
 
 Rules:
 - Return concise JSON only. Keep every string short so the object is not cut off.
-- tags: 4-6 concise topics. Prefer theological terms. Do not invent series names as tags.
-- scripture_references: at most 6 of the most important passages. Normalize to standard form (e.g. "1 Corinthians 15:12-28"). Mark the primary text as "quoted".
-- outline: 3-4 major points. Each point has a short title, 1-2 brief subpoints (one short sentence each), and at most 2 scripture references.
+- tags: 4-6 concise topics. Prefer theological terms, capitalized as a topic name (for example "Sanctification", "Sovereignty of God"). Do not invent series names as tags. Do not use a Bible book or chapter as a tag.
+- scripture_references: at most 6 of the most important passages. Normalize to standard form (e.g. "1 Corinthians 15:12-28", not "1 Cor"). Cite a psalm as "Psalm 23", not "Psalms 23". Mark the primary text as "quoted".
+- outline: 3-4 major points. Each point has a short title, 1-2 brief subpoints (one short sentence each), and at most 2 scripture references in that same book form.
 - summary: exactly 2 short paragraphs (about 80-100 words together), accurate and suitable for a public library page.
 - date: extract from transcript or description; if unknown use the RSS pubDate.
 
@@ -473,6 +473,356 @@ def canonical_series(value, aliases: SeriesAliases | None = None):
     return (aliases or load_series_aliases()).canonical(value)
 
 
+# Protestant canon, with Psalms (not Psalm) and Song of Solomon (not Song of Songs).
+CANONICAL_BIBLE_BOOKS = (
+    "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy", "Joshua", "Judges", "Ruth",
+    "1 Samuel", "2 Samuel", "1 Kings", "2 Kings", "1 Chronicles", "2 Chronicles",
+    "Ezra", "Nehemiah", "Esther", "Job", "Psalms", "Proverbs", "Ecclesiastes",
+    "Song of Solomon", "Isaiah", "Jeremiah", "Lamentations", "Ezekiel",
+    "Daniel", "Hosea", "Joel", "Amos", "Obadiah", "Jonah", "Micah", "Nahum", "Habakkuk",
+    "Zephaniah", "Haggai", "Zechariah", "Malachi",
+    "Matthew", "Mark", "Luke", "John", "Acts", "Romans",
+    "1 Corinthians", "2 Corinthians", "Galatians", "Ephesians", "Philippians",
+    "Colossians", "1 Thessalonians", "2 Thessalonians", "1 Timothy", "2 Timothy",
+    "Titus", "Philemon", "Hebrews", "James", "1 Peter", "2 Peter",
+    "1 John", "2 John", "3 John", "Jude", "Revelation",
+)
+_BIBLE_SPELLING = {name.casefold(): name for name in CANONICAL_BIBLE_BOOKS}
+_CONFESSION_SPELLING = {
+    "westminster confession of faith": "Westminster Confession of Faith",
+    "westminster larger catechism": "Westminster Larger Catechism",
+    "westminster shorter catechism": "Westminster Shorter Catechism",
+    "heidelberg catechism": "Heidelberg Catechism",
+    "institutes of the christian religion": "Institutes of the Christian Religion",
+}
+# Chapter or verse starts at the first space or colon before a digit.
+# "1 Corinthians 15:12-28" keeps its leading number; "Psalm 23" splits at the space.
+_CHAPTER_SPLIT = re.compile(r"[:\s]\d")
+# " Q154", " Q.86-87", " Q90" stay attached to a catechism citation.
+_QUESTION_SUFFIX = re.compile(r"\s*Q\.?\s*\d.*\Z")
+_TOPIC_ALIASES = None
+_BOOK_ALIASES = None
+_TAG_SOURCE_RANK = {"both": 3, "index": 2, "detected": 1}
+
+
+def topic_match_key(value: str) -> str:
+    """Exact topic text, with apostrophe and dash variants folded. Case stays distinct."""
+    return value.translate(_SERIES_PUNCT)
+
+
+class TopicAliases:
+    """Old topic tag -> canonical tag. None means the tag is dropped."""
+
+    def __init__(self, entries: list[tuple[str, str | None]]):
+        self.entries = entries
+        self.by_key: dict[str, str | None] = {}
+        self.key_name: dict[str, str] = {}
+        for old, new in entries:
+            key = topic_match_key(old)
+            if key in self.by_key:
+                raise RuntimeError(
+                    f"topic alias {old!r} duplicates {self.key_name[key]!r} "
+                    "after apostrophe and dash folding"
+                )
+            self.by_key[key] = new
+            self.key_name[key] = old
+        for _old, new in entries:
+            if not isinstance(new, str):
+                continue
+            key = topic_match_key(new)
+            if key in self.by_key and self.by_key[key] != new:
+                raise RuntimeError(f"canonical topic {new!r} is also an alias")
+
+    def canonical(self, value):
+        """Canonical tag, None when the tag is dropped, or value when it is not an alias."""
+        if not isinstance(value, str) or value == "":
+            return value
+        key = topic_match_key(value)
+        if key in self.by_key:
+            return self.by_key[key]
+        return value
+
+
+def load_topic_aliases(path: Path | None = None) -> TopicAliases:
+    """Read topic_aliases.json. The default file is cached for the process."""
+    global _TOPIC_ALIASES
+    if path is None and _TOPIC_ALIASES is not None:
+        return _TOPIC_ALIASES
+    src = path or Path(__file__).with_name("topic_aliases.json")
+    raw = json.loads(src.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not raw:
+        raise RuntimeError(f"{src} must be an object of old topic tags to canonical tags")
+    entries: list[tuple[str, str | None]] = []
+    for old, new in raw.items():
+        if not isinstance(old, str) or old == "":
+            raise RuntimeError(f"{src} has an invalid topic alias key: {old!r}")
+        if new is None:
+            entries.append((old, None))
+            continue
+        if not isinstance(new, str) or new == "":
+            raise RuntimeError(f"{src} has an invalid topic alias: {old!r} -> {new!r}")
+        entries.append((old, new))
+    loaded = TopicAliases(entries)
+    if path is None:
+        _TOPIC_ALIASES = loaded
+    return loaded
+
+
+def canonical_topic(value, aliases: TopicAliases | None = None):
+    """Return the canonical topic. None means the tag should be removed.
+
+    Matching is exact aside from curly versus straight apostrophes and dash variants.
+    Case variants are listed in the alias file. A tag that is not listed is unchanged,
+    including the ones left open for a later decision.
+    """
+    return (aliases or load_topic_aliases()).canonical(value)
+
+
+def prefer_tag_source(current, incoming):
+    """Keep the source that says more about where the tag came from.
+
+    An index tag outranks a detected one. "both" outranks either. Equal ranks
+    keep the earlier tag's source.
+    """
+    if _TAG_SOURCE_RANK.get(incoming, 0) > _TAG_SOURCE_RANK.get(current, 0):
+        return incoming
+    return current
+
+
+def canonical_tags(tags, aliases: TopicAliases | None = None):
+    """Map tags, drop Bible-book labels, and keep one entry per canonical tag."""
+    if not isinstance(tags, list):
+        return tags
+    aliases = aliases or load_topic_aliases()
+    result = []
+    seen: dict[str, int] = {}
+    for item in tags:
+        if isinstance(item, dict):
+            raw = item.get("tag")
+            if not isinstance(raw, str):
+                result.append(dict(item))
+                continue
+            new = aliases.canonical(raw)
+            if not isinstance(new, str) or new == "":
+                continue
+            key = topic_match_key(new)
+            if key in seen:
+                kept = result[seen[key]]
+                kept["source"] = prefer_tag_source(kept.get("source"), item.get("source"))
+                continue
+            copied = dict(item)
+            copied["tag"] = new
+            seen[key] = len(result)
+            result.append(copied)
+            continue
+        if isinstance(item, str):
+            new = aliases.canonical(item)
+            if not isinstance(new, str) or new == "":
+                continue
+            key = topic_match_key(new)
+            if key in seen:
+                continue
+            seen[key] = len(result)
+            result.append(new)
+            continue
+        result.append(item)
+    return result
+
+
+class BookAliases:
+    """Old book token -> canonical book name. Applied to the book prefix only."""
+
+    def __init__(self, entries: list[tuple[str, str]]):
+        self.entries = entries
+        self.by_exact: dict[str, str] = {}
+        self.by_fold: dict[str, str] = {}
+        self.key_name: dict[str, str] = {}
+        for old, new in entries:
+            if old in self.by_exact:
+                raise RuntimeError(f"book alias {old!r} is duplicated")
+            self.by_exact[old] = new
+            # "Is" must not claim the English word "is".
+            if old.casefold() == "is":
+                continue
+            folded = old.casefold()
+            if folded in self.by_fold and self.by_fold[folded] != new:
+                raise RuntimeError(
+                    f"book alias {old!r} duplicates {self.key_name[folded]!r} after case folding"
+                )
+            self.by_fold[folded] = new
+            self.key_name[folded] = old
+        for _old, new in entries:
+            folded = new.casefold()
+            if folded in self.by_fold and self.by_fold[folded] != new:
+                raise RuntimeError(f"canonical book name {new!r} is also an alias")
+
+    def lookup(self, book: str):
+        """Canonical book for an extracted token, or None when it is not an alias."""
+        if not isinstance(book, str) or book == "":
+            return None
+        if book.casefold() == "is":
+            if book == "Is":
+                return self.by_exact.get("Is")
+            return None
+        if book in self.by_exact:
+            return self.by_exact[book]
+        return self.by_fold.get(book.casefold())
+
+
+def load_book_aliases(path: Path | None = None) -> BookAliases:
+    """Read book_aliases.json. The default file is cached for the process."""
+    global _BOOK_ALIASES
+    if path is None and _BOOK_ALIASES is not None:
+        return _BOOK_ALIASES
+    src = path or Path(__file__).with_name("book_aliases.json")
+    raw = json.loads(src.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not raw:
+        raise RuntimeError(f"{src} must be an object of old book names to canonical names")
+    entries: list[tuple[str, str]] = []
+    for old, new in raw.items():
+        if not isinstance(old, str) or not isinstance(new, str) or old == "" or new == "":
+            raise RuntimeError(f"{src} has an invalid book alias: {old!r} -> {new!r}")
+        entries.append((old, new))
+    loaded = BookAliases(entries)
+    if path is None:
+        _BOOK_ALIASES = loaded
+    return loaded
+
+
+def _split_reference(reference: str) -> tuple[str, str]:
+    """Split a citation into the book token and the chapter/verse tail.
+
+    The tail keeps its leading space or colon. A reference with no chapter is
+    returned whole, so "Westminster Larger Catechism Q154" stays one token.
+    """
+    match = _CHAPTER_SPLIT.search(reference)
+    if not match:
+        return reference, ""
+    return reference[: match.start()], reference[match.start() :]
+
+
+def _question_suffix(book: str, canon: str) -> str | None:
+    if not book.startswith(canon):
+        return None
+    extra = book[len(canon) :]
+    if _QUESTION_SUFFIX.fullmatch(extra):
+        return extra
+    return None
+
+
+def canonical_book_name(name, aliases: BookAliases | None = None) -> str:
+    """Filter name for a book token. Psalm, Psalms, and Ps are all Psalms.
+
+    Confessions return their canonical document name. Those names are not Bible
+    books, so the homepage book filter leaves them out. An unrecognized token
+    is returned unchanged.
+    """
+    if not isinstance(name, str):
+        return name
+    token = name.strip()
+    if token == "":
+        return name
+    aliases = aliases or load_book_aliases()
+    found = aliases.lookup(token)
+    if found:
+        return found
+    return _BIBLE_SPELLING.get(token.casefold()) or _CONFESSION_SPELLING.get(token.casefold()) or token
+
+
+def canonical_reference(reference, aliases: BookAliases | None = None):
+    """Rewrite the book prefix of a citation. The chapter and verse stay put.
+
+    "Psalm 23" is not rewritten to "Psalms 23". "Ps 84:5" expands to "Psalm 84:5".
+    "Is 49:14" expands to "Isaiah 49:14"; the word "is" does not.
+    """
+    if not isinstance(reference, str) or reference == "":
+        return reference
+    aliases = aliases or load_book_aliases()
+    book, rest = _split_reference(reference)
+    if book == "":
+        return reference
+    canon = aliases.lookup(book)
+    if canon is None:
+        spelled = _BIBLE_SPELLING.get(book.casefold()) or _CONFESSION_SPELLING.get(book.casefold())
+        if spelled and spelled != book:
+            return spelled + rest
+        return reference
+    if canon == book:
+        return reference
+    if canon == "Psalms":
+        if book.casefold() == "psalm":
+            if book == "Psalm":
+                return reference
+            return "Psalm" + rest
+        if book.casefold() == "ps":
+            return "Psalm" + rest
+        if book.casefold() == "psalms":
+            if book == "Psalms":
+                return reference
+            return "Psalms" + rest
+        return reference
+    suffix = _question_suffix(book, canon)
+    if suffix is not None and rest == "":
+        return canon + suffix
+    return canon + rest
+
+
+def canonical_scripture_references(references, aliases: BookAliases | None = None):
+    if not isinstance(references, list):
+        return references
+    rewritten = []
+    for item in references:
+        if isinstance(item, dict):
+            copied = dict(item)
+            if isinstance(copied.get("reference"), str):
+                copied["reference"] = canonical_reference(copied["reference"], aliases)
+            rewritten.append(copied)
+        elif isinstance(item, str):
+            rewritten.append(canonical_reference(item, aliases))
+        else:
+            rewritten.append(item)
+    return rewritten
+
+
+def canonical_outline(outline, aliases: BookAliases | None = None):
+    """Rewrite outline scripture citations. Titles and subpoints stay as they are."""
+    if not isinstance(outline, list):
+        return outline
+    rewritten = []
+    for point in outline:
+        if not isinstance(point, dict):
+            rewritten.append(point)
+            continue
+        copied = dict(point)
+        scripture = copied.get("scripture")
+        if isinstance(scripture, list):
+            copied["scripture"] = [
+                canonical_reference(item, aliases) if isinstance(item, str) else item
+                for item in scripture
+            ]
+        rewritten.append(copied)
+    return rewritten
+
+
+def apply_topic_and_book_aliases(
+    lesson: dict,
+    topic_aliases: TopicAliases | None = None,
+    book_aliases: BookAliases | None = None,
+) -> dict:
+    """Canonicalize tags and citation book names on a lesson about to be written."""
+    if not isinstance(lesson, dict):
+        return lesson
+    if "tags" in lesson:
+        lesson["tags"] = canonical_tags(lesson.get("tags"), topic_aliases)
+    if "scripture_references" in lesson:
+        lesson["scripture_references"] = canonical_scripture_references(
+            lesson.get("scripture_references"), book_aliases
+        )
+    if "outline" in lesson:
+        lesson["outline"] = canonical_outline(lesson.get("outline"), book_aliases)
+    return lesson
+
+
 def build_lesson(ep: dict, analysis: dict, transcript: str) -> dict:
     date = analysis.get("date") or parse_date(ep["pubDate"])
     title = analysis.get("title") or ep["title"]
@@ -498,7 +848,7 @@ def build_lesson(ep: dict, analysis: dict, transcript: str) -> dict:
     }
     if ep.get("link"):
         lesson["soundcloud_url"] = ep["link"]
-    return lesson
+    return apply_topic_and_book_aliases(lesson)
 
 
 def _html_escape(value) -> str:
