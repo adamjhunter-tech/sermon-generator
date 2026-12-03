@@ -51,6 +51,7 @@ EXPECTED = {
     "Tim Prussic": "Pastor Tim Prussic",
     "Mr. Tim Prussic": "Pastor Tim Prussic",
     "Rev. Tim Prussic": "Pastor Tim Prussic",
+    "Carol": "Carol Hughey",
 }
 
 
@@ -67,7 +68,7 @@ class SpeakerAliasTests(unittest.TestCase):
         self.assertEqual(canonical_speaker("Pastor Tito Lyro"), "Pastor Tito Lyro")
         self.assertEqual(canonical_speaker("Pastor"), "Elder Doug Leaman")
         self.assertEqual(canonical_speaker("pastor"), "pastor")
-        self.assertEqual(canonical_speaker("Carol"), "Carol")
+        self.assertEqual(canonical_speaker("Carol"), "Carol Hughey")
         self.assertEqual(canonical_speaker("Unknown"), "Unknown")
         self.assertEqual(canonical_speaker("Unknown Speaker"), "Unknown Speaker")
         self.assertEqual(canonical_speaker("Rev. Morris McDonald, D.D."), "Rev. Morris McDonald, D.D.")
@@ -104,7 +105,7 @@ class SpeakerAliasTests(unittest.TestCase):
             {"title": "Grace", "date": "2026-10-18", "speaker": "Carol"},
             "transcript",
         )
-        self.assertEqual(kept["speaker"], "Carol")
+        self.assertEqual(kept["speaker"], "Carol Hughey")
         bare = build_lesson(
             {"title": "Grace", "pubDate": "", "link": ""},
             {"title": "Grace", "date": "2026-10-18", "speaker": "Pastor"},
@@ -176,7 +177,7 @@ class NormalizeSpeakerTests(unittest.TestCase):
             kept = {
                 "id": "2026-05-05-carol",
                 "title": "Carol on Hope",
-                "speaker": "Carol",
+                "speaker": "Unknown Speaker",
                 "date": "2026-05-05",
                 "tags": [{"tag": "Hope", "source": "detected"}],
                 "summary": "Leave Carol's summary alone.",

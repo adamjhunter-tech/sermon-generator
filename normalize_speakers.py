@@ -10,7 +10,7 @@ same way the other library jobs rebuild it, which is what the homepage speaker
 dropdown reads. Titles, transcripts, and every other field stay as they are.
 
 Matching is the exact speaker string. A name that is not in the map is left
-alone, including "Carol", "Unknown Speaker", and "Rev. Morris McDonald, D.D.".
+alone, including "Unknown Speaker" and "Rev. Morris McDonald, D.D.".
 
 The workflow opens a review pull request on sermon-library, or commits to
 main when push_to_main is set. This script does not commit or push. A dry

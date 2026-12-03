@@ -527,7 +527,7 @@ def canonical_speaker(value, aliases: SpeakerAliases | None = None):
     """Return the canonical speaker when value is an exact alias. Other values stay put.
 
     None, blank, and any name that is not in the map are returned unchanged,
-    including "Unknown", "Unknown Speaker", and "Carol".
+    including "Unknown" and "Unknown Speaker".
     """
     return (aliases or load_speaker_aliases()).canonical(value)
 
