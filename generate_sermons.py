@@ -1182,6 +1182,30 @@ def _list_count(value) -> int:
     return len(value) if isinstance(value, list) else 0
 
 
+# Lesson pages live under lesson/, so the iOS home-screen icon is one directory up.
+LESSON_APPLE_TOUCH_ICON = (
+    '<link rel="apple-touch-icon" sizes="180x180" href="../apple-touch-icon.png">'
+)
+_VIEWPORT_META = '  <meta name="viewport" content="width=device-width, initial-scale=1.0">'
+
+
+def ensure_lesson_apple_touch_icon(html: str) -> str:
+    """Keep the lesson-page apple-touch-icon link on HTML that is being rewritten.
+
+    Speaker and topic jobs patch an existing page instead of regenerating it.
+    If that page is missing the icon link, insert the same tag the lesson
+    template writes. Pages that already have the link are left unchanged.
+    """
+    if 'rel="apple-touch-icon"' in html:
+        return html
+    icon_line = f"  {LESSON_APPLE_TOUCH_ICON}\n"
+    if _VIEWPORT_META + "\n" in html:
+        return html.replace(_VIEWPORT_META + "\n", _VIEWPORT_META + "\n" + icon_line, 1)
+    if "<head>\n" in html:
+        return html.replace("<head>\n", "<head>\n" + icon_line, 1)
+    return html
+
+
 def render_lesson_page(lesson: dict, records: list[dict] | None = None) -> str:
     """Static lesson shell plus the record embedded as window.LESSON_DATA.
 
@@ -1204,7 +1228,8 @@ def render_lesson_page(lesson: dict, records: list[dict] | None = None) -> str:
         '<html lang="en">',
         "<head>",
         '  <meta charset="UTF-8">',
-        '  <meta name="viewport" content="width=device-width, initial-scale=1.0">',
+        _VIEWPORT_META,
+        f"  {LESSON_APPLE_TOUCH_ICON}",
         f"  <title>{_html_escape(title)} — Sermon &amp; Study Library</title>",
         '  <link rel="stylesheet" href="../css/style.css">',
         "</head>",
