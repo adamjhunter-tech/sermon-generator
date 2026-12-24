@@ -38,6 +38,7 @@ from generate_sermons import (
     _tag_html,
     apply_topic_and_book_aliases,
     canonical_book_name,
+    ensure_lesson_apple_touch_icon,
     lesson_page_path,
     topic_pattern_kind,
 )
@@ -453,7 +454,7 @@ def run(data_dir: Path, dry_run: bool) -> int:
             problems.append(f"{page.name}: {exc}")
             continue
         if patched != html:
-            page_jobs.append((page, patched))
+            page_jobs.append((page, ensure_lesson_apple_touch_icon(patched)))
 
     if problems:
         for line in problems:

@@ -33,6 +33,7 @@ from format_transcript import rebuild_data_js
 from generate_sermons import (
     _html_escape,
     canonical_speaker,
+    ensure_lesson_apple_touch_icon,
     lesson_page_path,
     load_speaker_aliases,
 )
@@ -238,6 +239,7 @@ def run(data_dir: Path, dry_run: bool) -> int:
         if patched == html:
             problems.append(f"{page.name}: speaker did not change")
             continue
+        patched = ensure_lesson_apple_touch_icon(patched)
         page_jobs.append((page, patched, old, new))
 
     data_files = [path.name for path, *_rest in planned]
